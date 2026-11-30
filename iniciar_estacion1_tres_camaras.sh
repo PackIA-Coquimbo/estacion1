@@ -35,21 +35,21 @@ for candidate in "${candidates[@]}"; do
     labels+=("${model:-Cámara USB} — $candidate")
 done
 
-if (( ${#devices[@]} < 2 )); then
-    printf 'Error: se encontraron %d cámaras USB de captura; se necesitan al menos dos.\n' "${#devices[@]}" >&2
-    printf 'Conecta ambas cámaras y revisa /dev/v4l/by-id o /dev/v4l/by-path.\n' >&2
+if (( ${#devices[@]} < 3 )); then
+    printf 'Error: se encontraron %d cámaras USB de captura; se necesitan al menos 3.\n' "${#devices[@]}" >&2
+    printf 'Conecta las 3 cámaras y revisa /dev/v4l/by-id o /dev/v4l/by-path.\n' >&2
     exit 1
 fi
 
 selected=()
-if (( ${#devices[@]} == 2 )); then
-    selected=(0 1)
+if (( ${#devices[@]} == 3 )); then
+    selected=(0 1 2)
 else
-    printf 'Se detectaron %d cámaras USB; elige las dos cámaras externas (no la integrada):\n' "${#devices[@]}"
+    printf 'Se detectaron %d cámaras USB; elige las 3 cámaras externas (no la integrada):\n' "${#devices[@]}"
     for i in "${!devices[@]}"; do
         printf '  %d) %s\n' "$((i + 1))" "${labels[$i]}"
     done
-    for position in 1 2; do
+    for position in 1 2 3; do
         while true; do
             read -r -p "Número de la cámara USB externa $position: " choice
             if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#devices[@]} )); then
@@ -59,21 +59,22 @@ else
                     break
                 fi
             fi
-            printf 'Selección no válida; elige una cámara distinta de la anterior.\n' >&2
+            printf 'Selección no válida; elige una cámara distinta de las anteriores.\n' >&2
         done
     done
 fi
 
-printf 'Cámara USB 1: %s\nCámara USB 2: %s\n' \
-    "${labels[${selected[0]}]}" "${labels[${selected[1]}]}"
+printf 'Cámara USB 1: %s\nCámara USB 2: %s\nCámara USB 3: %s\n' \
+    "${labels[${selected[0]}]}" "${labels[${selected[1]}]}" "${labels[${selected[2]}]}"
 read -r -p "ID del lote (ej. Prueba_001) [Prueba_001]: " lot
 lot="${lot:-Prueba_001}"
-read -r -p "¿Captura automática al pasar la fruta? (S/N) [N]: " auto_mode
+read -r -p "¿Captura automática al pasar la fruta? (S/N) [S]: " auto_mode
 
 args=( -m src.paired_capture --lot "$lot"
        --camera "${devices[${selected[0]}]}"
-       --camera-2 "${devices[${selected[1]}]}" )
-if [[ "$auto_mode" =~ ^[sS]$ ]]; then
+       --camera-2 "${devices[${selected[1]}]}"
+       --camera-3 "${devices[${selected[2]}]}" )
+if [[ ! "$auto_mode" =~ ^[nN]$ ]]; then
     args+=(--auto)
 fi
 

@@ -81,5 +81,5 @@ def open_camera(backend, index, width, height):
 
 
 def frame_to_image(frame):
-    """Convierte BGR de OpenCV a RGB para el flujo de dos cámaras."""
+    """Convierte BGR de OpenCV a RGB para el flujo multicámara."""
     return Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))

@@ -1,4 +1,4 @@
-"""PackIA estación 1: una fruta, una o dos vistas, un manifiesto de entrega."""
+"""PackIA estación 1: una fruta, una a tres vistas, un manifiesto de entrega."""
 
 import argparse
 from datetime import datetime, timezone
@@ -31,8 +31,8 @@ def process_capture(images: dict[str, Image.Image], lot_id: str, fruit_id: str,
     """Valida cada vista. Si alguna falla, ninguna se ofrece a estación 2."""
     safe_id(lot_id)
     safe_id(fruit_id)
-    if not 1 <= len(images) <= 2 or images.keys() != configs.keys():
-        raise ValueError("Se necesitan una o dos imágenes con configuración correspondiente")
+    if not 1 <= len(images) <= 3 or images.keys() != configs.keys():
+        raise ValueError("Se necesitan entre una y tres imágenes con configuración correspondiente")
     references = references or {}
     normalized = {camera: ImageOps.exif_transpose(image).convert("RGB")
                   for camera, image in images.items()}
@@ -154,7 +154,7 @@ def process_burst(pairs: list[dict[str, Image.Image]], lot_id: str, fruit_id: st
                   min_events: int | None = None) -> int:
     """Publish selected synchronized views under one fruit and one burst ID."""
     if not pairs:
-        print("Ráfaga sin vistas válidas; gira o centra la fruta dentro de ambas guías")
+        print("Ráfaga sin vistas válidas; gira o centra la fruta dentro de las guías")
         return 0
     required_events = (1 if rejected_items is not None else (2 if position_detector else 1)) if min_events is None else min_events
     if len(pairs) < required_events:
@@ -186,8 +186,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--yolo-confidence", type=float, default=0.55)
     parser.add_argument("--yolo-confidence-2", type=float, default=None,
                         help="Umbral independiente de cámara 1; no bajarlo sin validar")
+    parser.add_argument("--yolo-confidence-3", type=float, default=None,
+                        help="Umbral independiente de cámara 2; no bajarlo sin validar")
     parser.add_argument("--min-sharpness-2", type=float, default=None)
+    parser.add_argument("--min-sharpness-3", type=float, default=None)
     parser.add_argument("--min-contrast-2", type=float, default=None)
+    parser.add_argument("--min-contrast-3", type=float, default=None)
     parser.add_argument("--training-dir", type=Path, default=Path('dataset_naranjas/raw'))
     parser.add_argument("--collect-training", action='store_true',
                         help='Solo ejemplos: T guarda y N cambia el ID de fruta, sin capturas automáticas')
@@ -200,27 +204,34 @@ def parse_args() -> argparse.Namespace:
                         help="Índice o dispositivo de la primera cámara")
     parser.add_argument("--camera-2", type=camera_source,
                         help="Índice o dispositivo de la segunda cámara, opcional")
+    parser.add_argument("--camera-3", type=camera_source,
+                        help="Índice o dispositivo de la tercera cámara, opcional")
     parser.add_argument("--capture-width", type=int, default=1280,
                         help="Ancho solicitado a cada cámara (por defecto 1280)")
     parser.add_argument("--capture-height", type=int, default=720,
                         help="Alto solicitado a cada cámara (por defecto 720)")
     parser.add_argument("--image", type=Path, help="Probar con una foto, sin cámara")
     parser.add_argument("--image-2", type=Path, help="Segunda foto de la misma fruta")
+    parser.add_argument("--image-3", type=Path, help="Tercera foto de la misma fruta")
     parser.add_argument("--reference", type=Path, help="Cinta vacía de cámara 1")
     parser.add_argument("--reference-2", type=Path, help="Cinta vacía de cámara 2")
+    parser.add_argument("--reference-3", type=Path, help="Cinta vacía de cámara 3")
     parser.add_argument("--roi", default="0.25,0.20,0.75,0.80", help="Zona de detección cámara 1: x1,y1,x2,y2")
     parser.add_argument("--roi-2", default="0.25,0.20,0.75,0.80", help="Zona de detección cámara 2")
+    parser.add_argument("--roi-3", default="0.25,0.20,0.75,0.80", help="Zona de detección cámara 3")
     parser.add_argument("--guide-roi", default="0.36,0.25,0.64,0.75",
                         help="Cuadro visible cámara 1: x1,y1,x2,y2")
     parser.add_argument("--guide-roi-2", default="0.36,0.25,0.64,0.75",
                         help="Cuadro visible cámara 2")
+    parser.add_argument("--guide-roi-3", default="0.36,0.25,0.64,0.75",
+                        help="Cuadro visible cámara 3")
     parser.add_argument("--confirm-position", action="store_true", help="Confirmación visual del operador")
     parser.add_argument("--auto", action="store_true", help="Ráfaga por fruta al pasar; calibración B solo con detector background")
     parser.add_argument("--gap-frames", type=int, default=3, help="Fotogramas sin fruta para cerrar o rearmar")
     parser.add_argument("--burst-count", type=int, default=10,
                         help="Máximo de candidatas por cámara en ráfaga (1 a 32; por defecto 10)")
     parser.add_argument("--burst-keep", type=int, default=1,
-                        help="Mejores vistas a conservar por cámara (por defecto 1 = 2 fotos con 2 cámaras; 0 conserva todas)")
+                        help="Mejores vistas a conservar por cámara (por defecto 1 = 3 fotos con 3 cámaras; 0 conserva todas)")
     parser.add_argument("--burst-duration", type=float, default=1.6,
                         help="Duración máxima de captura automática por fruta en segundos (por defecto 1.6)")
     parser.add_argument("--burst-interval-ms", type=int, default=100,
@@ -264,10 +275,16 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
     except ImportError as exc:
         raise RuntimeError("Falta opencv-python: instala requirements.txt") from exc
     indices = {"camara_0": args.camera}
-    if args.camera_2 is not None:
-        if args.camera_2 == args.camera:
-            raise ValueError("Las dos cámaras deben tener índices distintos")
-        indices["camara_1"] = args.camera_2
+    camera_2 = getattr(args, "camera_2", None)
+    camera_3 = getattr(args, "camera_3", None)
+    if camera_2 is not None:
+        indices["camara_1"] = camera_2
+    if camera_3 is not None:
+        if camera_2 is None:
+            raise ValueError("--camera-3 requiere --camera-2")
+        indices["camara_2"] = camera_3
+    if len(set(indices.values())) != len(indices):
+        raise ValueError("Las cámaras deben tener índices distintos")
     position_detector = getattr(args, "position_detector", None)
     captures = {}
     try:
@@ -350,18 +367,19 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
                     save_burst(selected, auto_burst.last_collector)
 
             previews = []
+            preview_w, preview_h = (480, 270) if len(frames) >= 3 else (640, 360)
             for camera, frame in frames.items():
-                preview = cv2.resize(frame, (640, 360))
+                preview = cv2.resize(frame, (preview_w, preview_h))
                 config = configs[camera]
-                x1, y1, x2, y2 = roi_bounds((640, 360), config.guide_roi)
+                x1, y1, x2, y2 = roi_bounds((preview_w, preview_h), config.guide_roi)
                 quality, position = results[camera]
                 ready = quality.accepted and position.correct
                 color = (40, 220, 40) if ready else (0, 180, 255)
                 cv2.rectangle(preview, (x1, y1), (x2, y2), color, 2)
                 if position.subject_bounds and position.method == 'yolo':
                     bx1, by1, bx2, by2 = position.subject_bounds
-                    cv2.rectangle(preview, (round(bx1 * 640 / frame.shape[1]), round(by1 * 360 / frame.shape[0])),
-                                  (round(bx2 * 640 / frame.shape[1]), round(by2 * 360 / frame.shape[0])), color, 2)
+                    cv2.rectangle(preview, (round(bx1 * preview_w / frame.shape[1]), round(by1 * preview_h / frame.shape[0])),
+                                  (round(bx2 * preview_w / frame.shape[1]), round(by2 * preview_h / frame.shape[0])), color, 2)
                 status = "LISTA" if ready else ("CALIBRAR/CONFIRMAR" if not position_detector and camera not in references else "AJUSTAR")
                 cv2.putText(preview, f"{camera}: {status}", (10, 27),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
@@ -374,12 +392,12 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
                 cv2.putText(preview, f"YOLO {confidence:.2f}  foco {quality.metrics['nitidez_laplaciano']:.0f}  luz {quality.metrics['brillo']:.0f}",
                             (10, 75), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)
                 previews.append(preview)
-            display = cv2.hconcat(previews) if len(previews) == 2 else previews[0]
+            display = cv2.hconcat(previews) if len(previews) > 1 else previews[0]
             collector = auto_burst.collector if args.auto else manual_burst
             if collector and not collector.require_all:
                 for index, camera in enumerate(cameras):
                     cv2.putText(display, f"{camera}: {collector.camera_counts[camera]}/{args.burst_count}",
-                                (10 + index * 640, 320), cv2.FONT_HERSHEY_SIMPLEX, .5, (255, 255, 255), 1)
+                                (10 + index * preview_w, preview_h - 40), cv2.FONT_HERSHEY_SIMPLEX, .5, (255, 255, 255), 1)
             if collection_mode:
                 mode = "DATOS"
             elif args.auto:
@@ -394,10 +412,10 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
                 mode = "RAFAGA"
             else:
                 mode = "LISTO"
-            cv2.putText(display, args.fruit, (10, 296), cv2.FONT_HERSHEY_SIMPLEX, .5, (255, 255, 255), 1)
+            cv2.putText(display, args.fruit, (10, preview_h - 64), cv2.FONT_HERSHEY_SIMPLEX, .5, (255, 255, 255), 1)
             controls = 'DATOS T:guardar ejemplo N:nueva fruta Q:salir' if collection_mode else f"{mode} C:foto R:rafaga T:ejemplo N:fruta Q:salir"
             cv2.putText(display, controls,
-                        (10, 345),
+                        (10, preview_h - 15),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)
             cv2.imshow(window_name, display)
             key = cv2.waitKey(1) & 0xFF
@@ -484,38 +502,62 @@ def main() -> int:
             raise ValueError("Ráfaga: parámetros fuera de rango válido")
         if args.image_2 and not args.image:
             raise ValueError("--image-2 requiere --image")
+        if args.image_3 and not (args.image and args.image_2):
+            raise ValueError("--image-3 requiere --image y --image-2")
+        if args.camera_3 is not None and args.camera_2 is None:
+            raise ValueError("--camera-3 requiere --camera-2")
         if args.reference_2 and not (args.camera_2 is not None or args.image_2):
             raise ValueError("--reference-2 requiere segunda cámara o imagen")
+        if args.reference_3 and not (args.camera_3 is not None or args.image_3):
+            raise ValueError("--reference-3 requiere tercera cámara o imagen")
         args.position_detector = None
         if args.detector == "yolo":
             from .yolo_detector import YoloOrangeDetector
             args.position_detector = YoloOrangeDetector(args.yolo_model, args.yolo_confidence)
-        dual = bool(args.image_2) if args.image else args.camera_2 is not None
-        names = ("camara_0", "camara_1") if dual else ("camara_0",)
+        if args.image:
+            count = 3 if args.image_3 else (2 if args.image_2 else 1)
+        else:
+            count = 3 if args.camera_3 is not None else (2 if args.camera_2 is not None else 1)
+        names = tuple(f"camara_{i}" for i in range(count))
         configs = {}
         references = {}
         default_contrast = 10.0 if args.detector == "yolo" else 28.0
         base_contrast = default_contrast if args.min_contrast is None else args.min_contrast
+        sharpness_overrides = {
+            "camara_1": args.min_sharpness_2,
+            "camara_2": args.min_sharpness_3,
+        }
+        contrast_overrides = {
+            "camara_1": args.min_contrast_2,
+            "camara_2": args.min_contrast_3,
+        }
+        yolo_overrides = {
+            "camara_1": args.yolo_confidence_2,
+            "camara_2": args.yolo_confidence_3,
+        }
         for camera, roi_text, guide_text, path in zip(
-                names, (args.roi, args.roi_2), (args.guide_roi, args.guide_roi_2),
-                (args.reference, args.reference_2)):
+                names, (args.roi, args.roi_2, args.roi_3),
+                (args.guide_roi, args.guide_roi_2, args.guide_roi_3),
+                (args.reference, args.reference_2, args.reference_3)):
             roi = tuple(float(value) for value in roi_text.split(","))
             guide_roi = tuple(float(value) for value in guide_text.split(","))
             if len(roi) != 4 or len(guide_roi) != 4:
                 raise ValueError("ROI y guía requieren cuatro valores")
+            cam_sharpness = sharpness_overrides.get(camera)
+            cam_contrast = contrast_overrides.get(camera)
             configs[camera] = CaptureConfig(
                 roi=roi,
                 guide_roi=guide_roi,
-                min_sharpness=(args.min_sharpness_2 if camera == 'camara_1' and args.min_sharpness_2 is not None else args.min_sharpness),
-                min_contrast=(args.min_contrast_2 if camera == 'camara_1' and args.min_contrast_2 is not None else base_contrast),
-                yolo_confidence=args.yolo_confidence_2 if camera == 'camara_1' else None,
+                min_sharpness=args.min_sharpness if cam_sharpness is None else cam_sharpness,
+                min_contrast=base_contrast if cam_contrast is None else cam_contrast,
+                yolo_confidence=yolo_overrides.get(camera),
             )
             if path:
                 with Image.open(path) as opened:
                     references[camera] = opened.copy()
         if args.image:
             images = {}
-            for camera, path in zip(names, (args.image, args.image_2)):
+            for camera, path in zip(names, (args.image, args.image_2, args.image_3)):
                 with Image.open(path) as opened:
                     images[camera] = opened.copy()
             metadata, photos, manifest = process_capture(

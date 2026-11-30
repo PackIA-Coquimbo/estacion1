@@ -8,8 +8,8 @@ from .camera import open_camera
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Comprobar cámaras USB de estación 1")
-    parser.add_argument("indices", nargs="*", type=int, default=[0, 1],
-                        help="Índices a abrir al mismo tiempo (por defecto 0 1)")
+    parser.add_argument("indices", nargs="*", type=int, default=[0, 1, 2],
+                        help="Índices a abrir al mismo tiempo (por defecto 0 1 2)")
     args = parser.parse_args()
     if len(set(args.indices)) != len(args.indices):
         parser.error("No repitas un índice de cámara")

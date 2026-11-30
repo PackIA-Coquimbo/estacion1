@@ -1,5 +1,6 @@
-"""Detect and select two available webcams before starting paired capture."""
+"""Detect and select three available webcams before starting multi-camera capture."""
 
+import argparse
 import subprocess
 import sys
 
@@ -47,17 +48,19 @@ def discover_cameras() -> list[tuple[int, str]]:
     return cameras
 
 
-def select_cameras(cameras: list[tuple[int, str]]) -> tuple[int, int]:
-    if len(cameras) < 2:
+def select_cameras(cameras: list[tuple[int, str]], count: int = 3) -> tuple[int, ...]:
+    if not 1 <= count <= 3:
+        raise ValueError("La cantidad de cámaras debe estar entre 1 y 3.")
+    if len(cameras) < count:
         raise RuntimeError(
-            f"Se detectaron {len(cameras)} cámaras; se necesitan al menos dos. "
-            "Conecta las dos cámaras USB y cierra las aplicaciones que puedan usarlas."
+            f"Se detectaron {len(cameras)} cámaras; se necesitan al menos {count}. "
+            f"Conecta las {count} cámaras USB y cierra las aplicaciones que puedan usarlas."
         )
-    if len(cameras) == 2:
-        return cameras[0][0], cameras[1][0]
+    if len(cameras) == count:
+        return tuple(index for index, _ in cameras)
 
     print(
-        f"Se detectaron {len(cameras)} cámaras. Elige las dos cámaras USB externas "
+        f"Se detectaron {len(cameras)} cámaras. Elige las {count} cámaras USB externas "
         "(excluye la integrada, si aparece):"
     )
     for index, name in cameras:
@@ -65,18 +68,25 @@ def select_cameras(cameras: list[tuple[int, str]]) -> tuple[int, int]:
 
     selected = []
     available_indices = [index for index, _ in cameras]
-    for position in range(1, 3):
+    for position in range(1, count + 1):
         while True:
             choice = input(f"Índice de la cámara USB externa {position}: ").strip()
             if (choice.isdecimal() and int(choice) in available_indices
                     and int(choice) not in selected):
                 selected.append(int(choice))
                 break
-            print("Índice no válido; elige una cámara detectada distinta de la anterior.")
-    return selected[0], selected[1]
+            print("Índice no válido; elige una cámara detectada distinta de las anteriores.")
+    return tuple(selected)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Lanzador multicámara de estación 1 en Windows")
+    parser.add_argument("--cameras", type=int, choices=(1, 2, 3), default=3,
+                        help="Cantidad de cámaras USB a usar (por defecto 3)")
+    parser.add_argument("--collect-training", action="store_true",
+                        help="Iniciar en modo recolección de ejemplos para entrenamiento")
+    args, extra_args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
+
     try:
         cameras = discover_cameras()
         if cameras:
@@ -85,24 +95,28 @@ def main() -> int:
                 print(f"  {index}: {name}")
         else:
             print("Cámaras detectadas: ninguna")
-        camera_1, camera_2 = select_cameras(cameras)
-    except (RuntimeError, EOFError) as exc:
+        selected = select_cameras(cameras, count=args.cameras)
+    except (RuntimeError, ValueError, EOFError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
     lot = input("ID del lote (ej. Prueba_001) [Prueba_001]: ").strip() or "Prueba_001"
-    collect_training = '--collect-training' in sys.argv
-    auto_mode = '' if collect_training else input("¿Captura automática al pasar la fruta? (S/N) [S]: ").strip()
+    collect_training = args.collect_training
+    auto_mode = "" if collect_training else input("¿Captura automática al pasar la fruta? (S/N) [S]: ").strip()
     command = [
         sys.executable, "-m", "src.paired_capture",
         "--lot", lot,
-        "--camera", str(camera_1),
-        "--camera-2", str(camera_2),
+        "--camera", str(selected[0]),
     ]
+    if len(selected) >= 2:
+        command.extend(["--camera-2", str(selected[1])])
+    if len(selected) >= 3:
+        command.extend(["--camera-3", str(selected[2])])
     if not collect_training and auto_mode.lower() != "n":
         command.append("--auto")
     if collect_training:
-        command.append('--collect-training')
+        command.append("--collect-training")
+    command.extend(extra_args)
     return subprocess.call(command)
 
 

@@ -97,6 +97,34 @@ class StationOneTests(unittest.TestCase):
             self.assertEqual(single["estado_captura"], "aceptada")
             self.assertEqual(len(single_photos), 1)
 
+    def test_three_camera_delivery(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            root = Path(temporary)
+            output, evidence = root / "e2", root / "evidence"
+            configs = {f"camara_{i}": self.config for i in range(3)}
+            refs = {f"camara_{i}": self.empty for i in range(3)}
+            images = {
+                "camara_0": self.good,
+                "camara_1": self.good.transpose(Image.Transpose.FLIP_LEFT_RIGHT),
+                "camara_2": self.good.transpose(Image.Transpose.FLIP_TOP_BOTTOM),
+            }
+            metadata, photos, manifest = process_capture(
+                images, "Lote_001", "Fruta_001", configs, output, evidence, refs
+            )
+            self.assertEqual(metadata["estado_captura"], "aceptada")
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+            self.assertEqual(len(payload["vistas"]), 3)
+            self.assertEqual(len(photos), 3)
+            self.assertEqual(payload["camaras_esperadas"], ["camara_0", "camara_1", "camara_2"])
+            self.assertFalse(payload["vistas_incompletas"])
+
+            rejected, _, _ = process_capture(
+                {"camara_0": self.good, "camara_1": self.good, "camara_2": self.empty},
+                "Lote_001", "Fruta_002", configs, output, evidence, refs
+            )
+            self.assertEqual(rejected["estado_captura"], "repetir_captura")
+            self.assertEqual(len(list(output.rglob("*.json"))), 1)
+
     def test_output_framing_keeps_fruit_visible_without_stretching(self):
         image = Image.new("RGB", (1280, 720), (80, 80, 80))
         image.paste((255, 110, 0), (930, 290, 1050, 410))

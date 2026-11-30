@@ -230,6 +230,50 @@ class BurstTests(unittest.TestCase):
         self.assertIsNone(automatic.observe(first, first_results, 2.1))
         self.assertTrue(automatic.active)
 
+    def test_three_camera_loop_renders_concatenated_preview_and_saves_three_views(self):
+        class FakeCamera:
+            def __init__(self, frames):
+                self.frames = iter(frames)
+
+            def read(self):
+                return True, next(self.frames)
+
+            def get(self, property_id):
+                return 1280 if property_id == cv2.CAP_PROP_FRAME_WIDTH else 720
+
+            def release(self):
+                pass
+
+        cameras = ("camara_0", "camara_1", "camara_2")
+        configs = {camera: self.config for camera in cameras}
+        sequence = [self.empty, self.first, self.rotated, self.empty]
+        frames = [cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR) for image in sequence]
+        shown = []
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            root = Path(temporary)
+            args = SimpleNamespace(
+                camera=0, camera_2=1, camera_3=2, capture_width=1280,
+                capture_height=720, gap_frames=2, burst_count=4, burst_keep=1,
+                burst_duration=1.6, burst_interval_ms=1, burst_min_change=0,
+                burst_min_sharpness_ratio=0.7, auto=False, lot="Lote_3C",
+                fruit="Fruta_001", output=root / "out", evidence=root / "evidence",
+                output_framing="crop",
+            )
+            keys = iter((ord("b"), ord("r"), ord("r"), ord("q")))
+            with patch("src.paired_capture.open_camera", side_effect=lambda *a: FakeCamera(frames)), \
+                 patch("cv2.imshow", side_effect=lambda _name, img: shown.append(img.shape)), \
+                 patch("cv2.waitKey", side_effect=lambda _: next(keys)), \
+                 patch("cv2.destroyAllWindows"), redirect_stdout(StringIO()):
+                status = camera_loop(args, configs, {})
+            self.assertEqual(status, 0)
+            self.assertTrue(shown)
+            self.assertEqual(shown[0], (270, 1440, 3))
+            manifests = [json.loads(path.read_text(encoding="utf-8"))
+                         for path in (root / "out").rglob("*.json")]
+            self.assertEqual(len(manifests), 1)
+            self.assertEqual(len(manifests[0]["vistas"]), 3)
+            self.assertEqual(len(list((root / "out").rglob("*.jpg"))), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,7 +39,7 @@ def encode_jpeg(image: Image.Image) -> bytes:
 
 def publish(images: dict[str, Image.Image], metadata: dict,
             output_dir: Path) -> tuple[dict[str, Path], Path]:
-    """Un JSON por fruta es la señal para E2; se escribe luego de ambas imágenes."""
+    """Un JSON por fruta es la señal para E2; se escribe luego de todas las imágenes."""
     folder = output_dir / safe_id(metadata["id_lote"])
     capture_id = safe_id(metadata["id_captura"])
     manifest = folder / f"{capture_id}.json"
