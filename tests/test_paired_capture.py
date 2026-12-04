@@ -10,7 +10,10 @@ from PIL import Image, ImageFilter
 from src.config import CaptureConfig
 from src.detector import evaluate_position
 from src.image_quality import evaluate_quality
-from src.paired_capture import camera_source, process_capture
+from src.paired_capture import (
+    ARTIFICIAL_ORANGE_MODEL, BASE_YOLO_MODEL, camera_source,
+    default_yolo_model, main as paired_main, process_capture, rotate_frame, rotate_image,
+)
 from src.output_image import prepare_output
 from src.passage import PassageSelector
 
@@ -168,6 +171,81 @@ class StationOneTests(unittest.TestCase):
         self.assertEqual(set(selected), set(frames))
         self.assertIsNone(selector.observe(frames, present))
         self.assertTrue(selector.active)
+
+    def test_rotation_helpers_and_config_validation(self):
+        with self.assertRaises(ValueError):
+            CaptureConfig(rotation=45)
+        with self.assertRaises(ValueError):
+            rotate_image(self.good, 45)
+        rect = Image.new("RGB", (1280, 720), (10, 20, 30))
+        self.assertEqual(rotate_image(rect, 90).size, (720, 1280))
+        self.assertEqual(rotate_image(rect, 180).size, (1280, 720))
+        self.assertEqual(rotate_image(rect, 270).size, (720, 1280))
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.assertEqual(rotate_frame(frame, 90).shape, (1280, 720, 3))
+        self.assertEqual(rotate_frame(frame, 270).shape, (1280, 720, 3))
+
+    def test_static_image_cli_rotates_and_auto_rotates(self):
+        import sys
+        from unittest.mock import patch
+        from src.detector import PositionResult
+
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            root = Path(temporary)
+            img_path = root / "sideways.png"
+            ref_path = root / "ref.png"
+            self.good.transpose(Image.Transpose.ROTATE_90).save(img_path)
+            self.empty.transpose(Image.Transpose.ROTATE_90).save(ref_path)
+            with patch.object(sys, "argv", [
+                "paired_capture", "--detector", "background", "--lot", "L_rot",
+                "--image", str(img_path), "--reference", str(ref_path),
+                "--rotate", "90", "--output", str(root / "out"), "--evidence", str(root / "bad"),
+            ]), patch("builtins.print"):
+                code = paired_main()
+            self.assertEqual(code, 0)
+            manifests = list((root / "out").rglob("*.json"))
+            self.assertEqual(len(manifests), 1)
+            payload = json.loads(manifests[0].read_text(encoding="utf-8"))
+            self.assertEqual(payload["vistas"][0]["resolucion_origen_px"], [1280, 720])
+
+            # Test --auto-rotate picking 90° CW when only upright (1280x720) detects fruit.
+            class FakeDetector:
+                def __init__(self, *_a, **_kw):
+                    pass
+
+                def __call__(self, image, _ref, _cfg, _manual=False):
+                    if image.size == (1280, 720):
+                        return PositionResult(True, "yolo", None, {"confianza_yolo": 0.9}, (500, 220, 780, 500))
+                    return PositionResult(False, "yolo", "fruta_ausente", {"mejor_confianza_yolo": 0.0})
+
+            with patch("src.yolo_detector.YoloOrangeDetector", FakeDetector), \
+                 patch.object(sys, "argv", [
+                     "paired_capture", "--detector", "yolo", "--lot", "L_auto",
+                     "--image", str(img_path), "--auto-rotate",
+                     "--output", str(root / "out2"), "--evidence", str(root / "bad2"),
+                 ]), patch("builtins.print"):
+                self.assertEqual(paired_main(), 0)
+            payload2 = json.loads(next((root / "out2").rglob("*.json")).read_text(encoding="utf-8"))
+            self.assertEqual(payload2["vistas"][0]["resolucion_origen_px"], [1280, 720])
+
+    def test_artificial_orange_defaults_and_model_preference(self):
+        from unittest.mock import patch
+
+        cfg = CaptureConfig(min_contrast=10.0)
+        self.assertEqual(cfg.min_brightness, 40.0)
+        self.assertEqual(cfg.max_clipped_fraction, 0.25)
+
+        rng = np.random.default_rng(7)
+        dark_mottled = np.full((720, 1280, 3), 48, dtype=np.uint8)
+        texture = rng.integers(5, 110, size=(720, 1280), dtype=np.uint8)
+        dark_mottled[200:520, 480:800] = np.repeat(texture[200:520, 480:800, None], 3, axis=2)
+        result = evaluate_quality(Image.fromarray(dark_mottled), cfg, (480, 200, 800, 520))
+        self.assertTrue(result.accepted)
+
+        with patch.object(Path, "is_file", autospec=True, side_effect=lambda p: p == ARTIFICIAL_ORANGE_MODEL):
+            self.assertEqual(default_yolo_model(), ARTIFICIAL_ORANGE_MODEL)
+        with patch.object(Path, "is_file", autospec=True, return_value=False):
+            self.assertEqual(default_yolo_model(), BASE_YOLO_MODEL)
 
 
 if __name__ == "__main__":

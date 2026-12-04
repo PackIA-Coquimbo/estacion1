@@ -1,0 +1,142 @@
+{
+  "version_interfaz": 2,
+  "estacion_origen": 1,
+  "estacion_destino": 2,
+  "id_lote": "Prueba_001",
+  "id_fruta": "fruta_a374ebeb_003",
+  "id_captura": "captura_20261203T193945165285Z_4cd1b147",
+  "timestamp": "2026-12-03T19:39:45.165285Z",
+  "estado_captura": "aceptada",
+  "vistas": [
+    {
+      "camara": "camara_0",
+      "imagen_valida": true,
+      "posicion_correcta": true,
+      "metodo_posicion": "yolo",
+      "metricas_calidad": {
+        "ancho": 1280,
+        "alto": 720,
+        "brillo": 126.0,
+        "contraste": 17.56,
+        "nitidez_laplaciano": 191.69,
+        "fraccion_saturada": 0.0
+      },
+      "metricas_posicion": {
+        "confianza_yolo": 0.848,
+        "frutas_detectadas": 1,
+        "umbral_yolo": 0.55,
+        "reintento_zona": false,
+        "ancho_fruta_px": 209,
+        "alto_fruta_px": 224
+      },
+      "motivos": [],
+      "resolucion_origen_px": [
+        1280,
+        720
+      ],
+      "resolucion_guardada_px": [
+        480,
+        640
+      ],
+      "encuadre_salida": "fruit",
+      "recorte_origen_xyxy": [
+        462,
+        338,
+        707,
+        598
+      ],
+      "imagen": "captura_20261203T193945165285Z_4cd1b147_camara_0.jpg",
+      "sha256": "b8a47b7c1bdab1fd4fb3e91d2cfa7894a3f193d7bed1362c834d403063cfdc5e"
+    },
+    {
+      "camara": "camara_1",
+      "imagen_valida": true,
+      "posicion_correcta": true,
+      "metodo_posicion": "yolo",
+      "metricas_calidad": {
+        "ancho": 1280,
+        "alto": 720,
+        "brillo": 97.97,
+        "contraste": 25.52,
+        "nitidez_laplaciano": 981.68,
+        "fraccion_saturada": 0.0034
+      },
+      "metricas_posicion": {
+        "confianza_yolo": 0.598,
+        "frutas_detectadas": 1,
+        "umbral_yolo": 0.55,
+        "reintento_zona": true,
+        "ancho_fruta_px": 141,
+        "alto_fruta_px": 151
+      },
+      "motivos": [],
+      "resolucion_origen_px": [
+        1280,
+        720
+      ],
+      "resolucion_guardada_px": [
+        480,
+        640
+      ],
+      "encuadre_salida": "fruit",
+      "recorte_origen_xyxy": [
+        585,
+        210,
+        750,
+        385
+      ],
+      "imagen": "captura_20261203T193945165285Z_4cd1b147_camara_1.jpg",
+      "sha256": "769727115f6724980a891f108245aab49916aca15c29ea506c99077d3ca727f2"
+    },
+    {
+      "camara": "camara_2",
+      "imagen_valida": true,
+      "posicion_correcta": true,
+      "metodo_posicion": "yolo",
+      "metricas_calidad": {
+        "ancho": 1280,
+        "alto": 720,
+        "brillo": 100.93,
+        "contraste": 27.07,
+        "nitidez_laplaciano": 212.56,
+        "fraccion_saturada": 0.0002
+      },
+      "metricas_posicion": {
+        "confianza_yolo": 0.7676,
+        "frutas_detectadas": 1,
+        "umbral_yolo": 0.55,
+        "reintento_zona": false,
+        "ancho_fruta_px": 290,
+        "alto_fruta_px": 311
+      },
+      "motivos": [],
+      "resolucion_origen_px": [
+        1280,
+        720
+      ],
+      "resolucion_guardada_px": [
+        480,
+        640
+      ],
+      "encuadre_salida": "fruit",
+      "recorte_origen_xyxy": [
+        450,
+        110,
+        790,
+        471
+      ],
+      "imagen": "captura_20261203T193945165285Z_4cd1b147_camara_2.jpg",
+      "sha256": "39901927b18313a289cf8edd10ff4d166d8f25f9132a54a1b6a2a6ba4632175a"
+    }
+  ],
+  "camaras_esperadas": [
+    "camara_0",
+    "camara_1",
+    "camara_2"
+  ],
+  "vistas_incompletas": false,
+  "motivos": [],
+  "id_rafaga": "rafaga_f615e53d1734",
+  "indice_rafaga": 1,
+  "total_rafaga": 1
+}

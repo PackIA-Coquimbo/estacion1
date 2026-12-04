@@ -80,6 +80,29 @@ class CameraLauncherTests(unittest.TestCase):
         self.assertTrue(opened[0].released)
         self.assertTrue(opened[2].released)
 
+    def test_choose_cameras_and_preview_allow_reordering_when_usb_ports_change(self):
+        self.assertEqual(
+            select_cameras([(0, "Webcam"), (1, "Webcam"), (2, "Webcam")], count=3, choose=False),
+            (0, 1, 2),
+        )
+        with redirect_stdout(io.StringIO()), patch("builtins.input", side_effect=["2", "0", "1"]):
+            self.assertEqual(
+                select_cameras([(0, "Webcam"), (1, "Webcam"), (2, "Webcam")], count=3, choose=True),
+                (2, 0, 1),
+            )
+        with patch("src.windows_camera_launcher.discover_cameras", return_value=[(0, "Webcam"), (2, "Webcam"), (3, "Webcam")]), \
+             patch("src.windows_camera_launcher.preview_cameras") as preview_mock, \
+             patch("src.windows_camera_launcher.subprocess.call", return_value=0) as run_mock, \
+             redirect_stdout(io.StringIO()), \
+             patch("builtins.input", side_effect=["3", "0", "2", "Lote_USB", ""]):
+            self.assertEqual(main(["--choose-cameras", "--preview"]), 0)
+        preview_mock.assert_called_once()
+        command = run_mock.call_args.args[0]
+        self.assertEqual(command[:11], [
+            command[0], "-m", "src.paired_capture", "--lot", "Lote_USB",
+            "--camera", "3", "--camera-2", "0", "--camera-3", "2",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

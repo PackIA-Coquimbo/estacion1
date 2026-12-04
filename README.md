@@ -8,12 +8,12 @@ la aceptación de E1 corresponde a la calidad de la imagen.
 
 ## Estado actual
 
-- Detección con el modelo local `models/yolov8n.pt`, confianza predeterminada 0.55.
+- Detección con YOLO (`models/naranjas_artificiales.pt` si existe entrenado; si no, `models/yolov8n.pt`), confianza predeterminada 0.55.
 - Reintentos ampliados de la zona central cuando falla la búsqueda inicial.
-- Control de nitidez, brillo, contraste y saturación dentro de la fruta detectada.
+- Control de nitidez, brillo (mínimo `40` para tolerar frutos pintados oscuros/deteriorados), contraste y saturación dentro de la fruta detectada.
 - Ráfagas acotadas para completar el ciclo en **≤ 2 segundos**: hasta 10 candidatas por
   cámara en un máximo de 1.6 s (`--burst-interval-ms 100`, `--burst-min-change 0`),
-  conservando la **mejor vista por cámara** (`--burst-keep 1`, 3 fotos en total con tres cámaras)
+  conservando las **3 mejores vistas por cámara** (`--burst-keep 3`, hasta 9 fotos en total con tres cámaras)
   y enviando las descartadas a `evidencia_estacion1/rechazadas/` para auditoría.
 - JPG de 480×640 píxeles (ancho×alto), recortados alrededor de la naranja, con margen
   y bordes para conservar su proporción.
@@ -39,7 +39,8 @@ py -3 -m venv .venv
 
 El lanzador usa `.venv` si existe. Enumera las cámaras por su nombre y, si hay más de
 tres, permite seleccionar las externas (también admite `--cameras 2` si se desea usar
-solo dos). Cierra las aplicaciones que estén utilizando las cámaras. Para comprobar
+solo dos, y `--preview --choose-cameras` para ver una captura rápida y elegir el orden
+cuando cambian los puertos USB). Cierra las aplicaciones que estén utilizando las cámaras. Para comprobar
 índices y resolución:
 
 ```powershell
@@ -66,6 +67,8 @@ Desde el lanzador puedes elegir modo manual o automático. También puedes ejecu
 | T | Guardar originales para revisar y entrenar, incluso si la detección falla |
 | N | Cambiar el ID para una nueva naranja física, cuando no hay una ráfaga activa |
 | B | Calibrar fondo vacío, necesario únicamente para el detector alternativo por fondo |
+| 1 / 2 / 3 | Rotar +90° en sentido horario `camara_0`, `camara_1` o `camara_2` en vivo |
+| A | Auto-orientar (0°/90°/180°/270°) las cámaras según la naranja en cuadro |
 | Q / Esc | Salir y guardar las vistas pendientes de la ráfaga |
 
 En modo automático (`--auto`, opción por defecto `[S]` en el lanzador) la ráfaga se
@@ -78,22 +81,26 @@ cámara) se guardan aparte en `evidencia_estacion1/rechazadas/`.
 Para ajustar la duración, cantidad de candidatas y cuántas conservar:
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.paired_capture --lot Prueba_001 --camera 0 --camera-2 1 --camera-3 2 --auto --burst-count 10 --burst-keep 1 --burst-duration 1.6 --burst-interval-ms 100
+.\.venv\Scripts\python.exe -m src.paired_capture --lot Prueba_001 --camera 0 --camera-2 1 --camera-3 2 --auto --burst-count 10 --burst-keep 3 --burst-duration 1.6 --burst-interval-ms 100
 ```
 
 `--burst-count` admite de 1 a 32 candidatas por cámara (`10` por defecto). `--burst-keep`
-define cuántas mejores vistas conservar por cámara (`1` por defecto = 1 mejor por ángulo; `0` conserva todas).
+define cuántas mejores vistas conservar por cámara (`3` por defecto = 3 mejores por ángulo, hasta 9 fotos con 3 cámaras; `0` conserva todas).
 `--burst-min-change 0` permite capturar sobre naranja quieta; puedes subirlo (ej. `1.5`)
 si la fruta gira para omitir imágenes parecidas. La ventana muestra confianza YOLO, nitidez,
 brillo y el motivo de rechazo. Existen ajustes separados para `camara_1` y `camara_2` mediante
 `--yolo-confidence-2`/`--yolo-confidence-3`, `--min-sharpness-2`/`--min-sharpness-3` y
-`--min-contrast-2`/`--min-contrast-3`; deben validarse con fotos.
+`--min-contrast-2`/`--min-contrast-3`; deben validarse con fotos. Si alguna cámara queda
+montada de lado, puedes pasar `--rotate`, `--rotate-2`, `--rotate-3` (`0`, `90`, `180`,
+`270` en sentido horario), usar `--auto-rotate` o ajustarla en vivo con `1`/`2`/`3` y `A`
+si cambias los puertos USB. Al entrenar con `src.train_detector train`, se usa `--degrees 180`
+por defecto para tolerar cualquier inclinación de cámara.
 
 ## Archivos generados e integración con E2
 
 | Carpeta | Contenido |
 |---|---|
-| `salidas_estacion2/<lote>/` | JPEG aceptados (mejor foto por cámara = 3 fotos con 3 cámaras) y manifiestos JSON |
+| `salidas_estacion2/<lote>/` | JPEG aceptados (hasta 3 mejores fotos por cámara = hasta 9 fotos con 3 cámaras) y manifiestos JSON |
 | `evidencia_estacion1/rechazadas/` | Capturas individuales rechazadas y descartes de ráfaga, a resolución original |
 | `dataset_naranjas/raw/` | Ejemplos originales y anotaciones para revisión |
 | `runs/` | Resultados locales de entrenamiento y evaluación |
@@ -139,11 +146,12 @@ incluido cuando se reutiliza en otra sesión. El dataset local y sus anotaciones
 mantienen fuera del control de versiones.
 
 Los pesos entrenados no se adoptan automáticamente. Evalúa `weights/best.pt` de la
-carpeta que imprima Ultralytics y prueba con frutas nuevas antes de utilizarlo:
+carpeta que imprima Ultralytics y, si pasa las pruebas con naranjas nuevas, guárdalo como
+`models/naranjas_artificiales.pt` (el flujo lo cargará por defecto):
 
 ```powershell
 .\.venv\Scripts\python.exe -m src.train_detector evaluate --data dataset_naranjas/v1/data.yaml --model runs/naranjas/detector/weights/best.pt
-.\.venv\Scripts\python.exe -m src.paired_capture --lot Modelo_propio --camera 0 --camera-2 1 --camera-3 2 --yolo-model runs/naranjas/detector/weights/best.pt
+Copy-Item runs/naranjas/detector/weights/best.pt models/naranjas_artificiales.pt
 ```
 
 Consulta [la guía de etiquetado, entrenamiento y evaluación](docs/entrenar_detector.md).

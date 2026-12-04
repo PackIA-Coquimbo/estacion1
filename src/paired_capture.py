@@ -13,11 +13,92 @@ from PIL import Image, ImageOps
 from .burst import AutoBurst, BurstCollector
 from .camera import frame_to_image, open_camera
 from .client_e2 import publish, safe_id
-from .config import CaptureConfig
+from .config import CaptureConfig, VALID_ROTATIONS
 from .detector import evaluate_position
 from .image_quality import quality_for_position, roi_bounds
 from .output_image import prepare_output
 from .training_samples import save_samples
+
+
+def rotate_image(image: Image.Image, degrees: int) -> Image.Image:
+    """Rota una imagen PIL en sentido horario (0, 90, 180 o 270 grados)."""
+    if degrees not in VALID_ROTATIONS:
+        raise ValueError("La rotación debe ser 0, 90, 180 o 270 grados")
+    if degrees == 90:
+        return image.transpose(Image.Transpose.ROTATE_270)
+    if degrees == 180:
+        return image.transpose(Image.Transpose.ROTATE_180)
+    if degrees == 270:
+        return image.transpose(Image.Transpose.ROTATE_90)
+    return image
+
+
+def rotate_frame(frame, degrees: int):
+    """Rota un fotograma OpenCV BGR en sentido horario (0, 90, 180 o 270 grados)."""
+    if degrees not in VALID_ROTATIONS:
+        raise ValueError("La rotación debe ser 0, 90, 180 o 270 grados")
+    if degrees == 0:
+        return frame
+    import cv2
+    codes = {
+        90: cv2.ROTATE_90_CLOCKWISE,
+        180: cv2.ROTATE_180,
+        270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+    }
+    return cv2.rotate(frame, codes[degrees])
+
+
+def _fit_preview(frame, preview_w: int, preview_h: int):
+    """Ajusta el fotograma dentro del panel de vista previa sin deformar la fruta."""
+    import cv2
+    import numpy as np
+
+    height, width = frame.shape[:2]
+    scale = min(preview_w / width, preview_h / height)
+    resized_w = max(1, round(width * scale))
+    resized_h = max(1, round(height * scale))
+    resized = cv2.resize(frame, (resized_w, resized_h))
+    if resized_w == preview_w and resized_h == preview_h:
+        return resized, (0, 0, preview_w, preview_h)
+    canvas = np.full((preview_h, preview_w, 3), 24, dtype=frame.dtype)
+    offset_x = (preview_w - resized_w) // 2
+    offset_y = (preview_h - resized_h) // 2
+    canvas[offset_y:offset_y + resized_h, offset_x:offset_x + resized_w] = resized
+    return canvas, (offset_x, offset_y, resized_w, resized_h)
+
+
+def _best_auto_rotation(raw_image: Image.Image, reference: Image.Image | None,
+                        config: CaptureConfig, position_detector,
+                        current_rotation: int = 0):
+    """Elige entre 0/90/270/180 grados la orientación que mejor detecta la naranja."""
+    order = (current_rotation, *(deg for deg in (0, 90, 270, 180) if deg != current_rotation))
+    candidates = []
+    for deg in order:
+        rotated = rotate_image(raw_image, deg)
+        position = (position_detector or evaluate_position)(rotated, reference, config)
+        quality = quality_for_position(rotated, config, position)
+        if deg == current_rotation and position.correct and quality.accepted:
+            return deg, rotated, quality, position
+        confidence = float(position.metrics.get(
+            "confianza_yolo", position.metrics.get("mejor_confianza_yolo", 0.0)
+        ))
+        sharpness = float(quality.metrics.get("nitidez_laplaciano", 0.0))
+        candidates.append((deg, rotated, quality, position, confidence, sharpness))
+    best = max(
+        candidates,
+        key=lambda item: (
+            1 if (item[3].correct and item[2].accepted) else 0,
+            1 if item[3].correct else 0,
+            round(item[4], 4),
+            item[5],
+        ),
+    )
+    current_entry = next(item for item in candidates if item[0] == current_rotation)
+    if best[0] != current_rotation and not best[3].correct and best[4] <= current_entry[4]:
+        return current_entry[0], current_entry[1], current_entry[2], current_entry[3]
+    if best[0] != current_rotation and not best[3].correct and best[4] < 0.25:
+        return current_entry[0], current_entry[1], current_entry[2], current_entry[3]
+    return best[0], best[1], best[2], best[3]
 
 
 def process_capture(images: dict[str, Image.Image], lot_id: str, fruit_id: str,
@@ -179,10 +260,20 @@ def process_burst(pairs: list[dict[str, Image.Image]], lot_id: str, fruit_id: st
     return accepted
 
 
+MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
+ARTIFICIAL_ORANGE_MODEL = MODELS_DIR / "naranjas_artificiales.pt"
+BASE_YOLO_MODEL = MODELS_DIR / "yolov8n.pt"
+
+
+def default_yolo_model() -> Path:
+    """Usa el modelo propio de naranjas artificiales si existe; si no, el genérico base."""
+    return ARTIFICIAL_ORANGE_MODEL if ARTIFICIAL_ORANGE_MODEL.is_file() else BASE_YOLO_MODEL
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="PackIA estación 1: captura por fruta en cinta")
     parser.add_argument("--detector", choices=("yolo", "background"), default="yolo")
-    parser.add_argument("--yolo-model", type=Path, default=Path(__file__).resolve().parents[1] / "models" / "yolov8n.pt")
+    parser.add_argument("--yolo-model", type=Path, default=default_yolo_model())
     parser.add_argument("--yolo-confidence", type=float, default=0.55)
     parser.add_argument("--yolo-confidence-2", type=float, default=None,
                         help="Umbral independiente de cámara 1; no bajarlo sin validar")
@@ -196,6 +287,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--collect-training", action='store_true',
                         help='Solo ejemplos: T guarda y N cambia el ID de fruta, sin capturas automáticas')
     parser.add_argument("--min-sharpness", type=float, default=65.0)
+    parser.add_argument("--min-brightness", type=float, default=40.0,
+                        help="Brillo mínimo dentro de la fruta (40 permite naranjas oscuras/manchadas)")
     parser.add_argument("--min-contrast", type=float, default=None,
                         help="Contraste mínimo dentro de la fruta (10 en YOLO, 28 en background)")
     parser.add_argument("--lot", required=True, help="Identificador de lote")
@@ -206,6 +299,14 @@ def parse_args() -> argparse.Namespace:
                         help="Índice o dispositivo de la segunda cámara, opcional")
     parser.add_argument("--camera-3", type=camera_source,
                         help="Índice o dispositivo de la tercera cámara, opcional")
+    parser.add_argument("--rotate", type=int, choices=VALID_ROTATIONS, default=0,
+                        help="Rotación horaria en grados para cámara 1 (0, 90, 180 o 270)")
+    parser.add_argument("--rotate-2", type=int, choices=VALID_ROTATIONS, default=0,
+                        help="Rotación horaria en grados para cámara 2 (0, 90, 180 o 270)")
+    parser.add_argument("--rotate-3", type=int, choices=VALID_ROTATIONS, default=0,
+                        help="Rotación horaria en grados para cámara 3 (0, 90, 180 o 270)")
+    parser.add_argument("--auto-rotate", action="store_true",
+                        help="Probar rotaciones 0/90/270/180 automáticamente si YOLO no detecta naranja")
     parser.add_argument("--capture-width", type=int, default=1280,
                         help="Ancho solicitado a cada cámara (por defecto 1280)")
     parser.add_argument("--capture-height", type=int, default=720,
@@ -230,8 +331,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--gap-frames", type=int, default=3, help="Fotogramas sin fruta para cerrar o rearmar")
     parser.add_argument("--burst-count", type=int, default=10,
                         help="Máximo de candidatas por cámara en ráfaga (1 a 32; por defecto 10)")
-    parser.add_argument("--burst-keep", type=int, default=1,
-                        help="Mejores vistas a conservar por cámara (por defecto 1 = 3 fotos con 3 cámaras; 0 conserva todas)")
+    parser.add_argument("--burst-keep", type=int, default=3,
+                        help="Mejores vistas a conservar por cámara (por defecto 3 = hasta 9 fotos con 3 cámaras; 0 conserva todas)")
     parser.add_argument("--burst-duration", type=float, default=1.6,
                         help="Duración máxima de captura automática por fruta en segundos (por defecto 1.6)")
     parser.add_argument("--burst-interval-ms", type=int, default=100,
@@ -295,21 +396,26 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
             print(f"{camera} (dispositivo {index}): captura {actual_width}×{actual_height} px; "
                   "JPG aceptado 480×640 px")
         cameras = tuple(indices)
+        rotations = {camera: getattr(configs[camera], "rotation", 0) for camera in cameras}
+        auto_rotate = bool(getattr(args, "auto_rotate", False))
+        last_auto_rotate = {camera: 0.0 for camera in cameras}
         interval = args.burst_interval_ms / 1000
         burst_keep = getattr(args, "burst_keep", 0)
         burst_duration = getattr(args, "burst_duration", None)
         min_sharpness_ratio = getattr(args, "burst_min_sharpness_ratio", 0.0)
-        auto_burst = AutoBurst(cameras, args.gap_frames, args.burst_count,
-                               interval, args.burst_min_change,
-                               require_all=not bool(position_detector),
-                               max_duration_seconds=burst_duration)
+        def new_auto_burst():
+            return AutoBurst(cameras, args.gap_frames, args.burst_count,
+                             interval, args.burst_min_change,
+                             require_all=not bool(position_detector),
+                             max_duration_seconds=burst_duration)
+        auto_burst = new_auto_burst()
         manual_burst = None
         collection_mode = getattr(args, 'collect_training', False)
         successful = 0
         read_failures = 0
         window_name = "PackIA - Estacion 1 - frutas en cinta"
         window_seen_visible = False
-        print("C: foto | R: ráfaga | T: ejemplo para entrenar | N: siguiente fruta | Q: salir")
+        print("C: foto | R: ráfaga | T: ejemplo | N: siguiente fruta | 1/2/3: rotar cámara | A: auto-orientar | Q: salir")
         if args.auto:
             print("Automático: una fruta a la vez; captura ráfaga acotada y conserva las mejores vistas")
 
@@ -339,14 +445,14 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
                 save_burst(auto_burst.collector.pairs, auto_burst.collector)
 
         while True:
-            frames = {}
+            raw_frames = {}
             for camera, cap in captures.items():
                 ok, frame = cap.read()
                 if not ok:
-                    frames.clear()
+                    raw_frames.clear()
                     break
-                frames[camera] = frame
-            if not frames:
+                raw_frames[camera] = frame
+            if not raw_frames:
                 read_failures += 1
                 if read_failures >= 20:
                     flush_pending_burst()
@@ -354,12 +460,31 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
                 time.sleep(0.05)
                 continue
             read_failures = 0
+            frames = {camera: rotate_frame(frame, rotations[camera]) for camera, frame in raw_frames.items()}
             images = {camera: frame_to_image(frame) for camera, frame in frames.items()}
             results = {}
             for camera, image in images.items():
                 position = (position_detector or evaluate_position)(image, references.get(camera), configs[camera])
                 quality = quality_for_position(image, configs[camera], position)
                 results[camera] = quality, position
+
+            if auto_rotate and position_detector and manual_burst is None and not auto_burst.active:
+                now = time.monotonic()
+                for camera in cameras:
+                    quality, position = results[camera]
+                    if position.correct or now - last_auto_rotate[camera] < 1.0:
+                        continue
+                    last_auto_rotate[camera] = now
+                    raw_image = frame_to_image(raw_frames[camera])
+                    best_rot, best_img, best_qual, best_pos = _best_auto_rotation(
+                        raw_image, references.get(camera), configs[camera], position_detector, rotations[camera]
+                    )
+                    if best_rot != rotations[camera]:
+                        rotations[camera] = best_rot
+                        frames[camera] = rotate_frame(raw_frames[camera], best_rot)
+                        images[camera] = best_img
+                        results[camera] = best_qual, best_pos
+                        print(f"{camera}: orientación ajustada automáticamente a {best_rot}°")
 
             if args.auto and not collection_mode and (position_detector or all(camera in references for camera in indices)):
                 selected = auto_burst.observe(images, results, time.monotonic())
@@ -369,23 +494,33 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
             previews = []
             preview_w, preview_h = (480, 270) if len(frames) >= 3 else (640, 360)
             for camera, frame in frames.items():
-                preview = cv2.resize(frame, (preview_w, preview_h))
+                preview, (ox, oy, rw, rh) = _fit_preview(frame, preview_w, preview_h)
                 config = configs[camera]
-                x1, y1, x2, y2 = roi_bounds((preview_w, preview_h), config.guide_roi)
+                x1, y1, x2, y2 = roi_bounds((rw, rh), config.guide_roi)
                 quality, position = results[camera]
-                ready = quality.accepted and position.correct
+                ready = quality.accepted if collection_mode else (quality.accepted and position.correct)
                 color = (40, 220, 40) if ready else (0, 180, 255)
-                cv2.rectangle(preview, (x1, y1), (x2, y2), color, 2)
+                cv2.rectangle(preview, (ox + x1, oy + y1), (ox + x2, oy + y2), color, 2)
                 if position.subject_bounds and position.method == 'yolo':
                     bx1, by1, bx2, by2 = position.subject_bounds
-                    cv2.rectangle(preview, (round(bx1 * preview_w / frame.shape[1]), round(by1 * preview_h / frame.shape[0])),
-                                  (round(bx2 * preview_w / frame.shape[1]), round(by2 * preview_h / frame.shape[0])), color, 2)
-                status = "LISTA" if ready else ("CALIBRAR/CONFIRMAR" if not position_detector and camera not in references else "AJUSTAR")
-                cv2.putText(preview, f"{camera}: {status}", (10, 27),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2)
-                reasons = list(quality.reasons)
-                if position.reason:
-                    reasons.append(position.reason)
+                    cv2.rectangle(
+                        preview,
+                        (ox + round(bx1 * rw / frame.shape[1]), oy + round(by1 * rh / frame.shape[0])),
+                        (ox + round(bx2 * rw / frame.shape[1]), oy + round(by2 * rh / frame.shape[0])),
+                        color,
+                        2,
+                    )
+                if collection_mode:
+                    status = "DATOS OK (T)" if ready else "REVISAR FOCO/LUZ"
+                    reasons = list(quality.reasons)
+                else:
+                    status = "LISTA" if ready else ("CALIBRAR/CONFIRMAR" if not position_detector and camera not in references else "AJUSTAR")
+                    reasons = list(quality.reasons)
+                    if position.reason:
+                        reasons.append(position.reason)
+                rot_label = f" ({rotations[camera]}°)" if rotations[camera] else ""
+                cv2.putText(preview, f"{camera}{rot_label}: {status}", (10, 27),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.60, color, 2)
                 cv2.putText(preview, ",".join(reasons)[:55], (10, 52),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.43, color, 1)
                 confidence = position.metrics.get('confianza_yolo', position.metrics.get('mejor_confianza_yolo', 0))
@@ -413,10 +548,14 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
             else:
                 mode = "LISTO"
             cv2.putText(display, args.fruit, (10, preview_h - 64), cv2.FONT_HERSHEY_SIMPLEX, .5, (255, 255, 255), 1)
-            controls = 'DATOS T:guardar ejemplo N:nueva fruta Q:salir' if collection_mode else f"{mode} C:foto R:rafaga T:ejemplo N:fruta Q:salir"
+            controls = (
+                'DATOS T:guardar N:fruta 1/2/3:rotar A:auto-rot Q:salir'
+                if collection_mode
+                else f"{mode} C:foto R:rafaga T:dato N:fruta 1/2/3:rotar A:auto-rot Q:salir"
+            )
             cv2.putText(display, controls,
                         (10, preview_h - 15),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2)
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 2)
             cv2.imshow(window_name, display)
             key = cv2.waitKey(1) & 0xFF
             window_closed = False
@@ -428,6 +567,24 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
                     window_closed = True
             except cv2.error:
                 window_closed = window_seen_visible
+            if key in (ord("1"), ord("2"), ord("3")):
+                cam_index = key - ord("1")
+                if cam_index < len(cameras):
+                    target_cam = cameras[cam_index]
+                    rotations[target_cam] = (rotations[target_cam] + 90) % 360
+                    manual_burst = None
+                    auto_burst = new_auto_burst()
+                    print(f"{target_cam}: rotación {rotations[target_cam]}° (horario)")
+            if key == ord("a") and position_detector:
+                manual_burst = None
+                auto_burst = new_auto_burst()
+                for camera in cameras:
+                    raw_image = frame_to_image(raw_frames[camera])
+                    best_rot, _, _, _ = _best_auto_rotation(
+                        raw_image, references.get(camera), configs[camera], position_detector, rotations[camera]
+                    )
+                    rotations[camera] = best_rot
+                print("Orientaciones actuales:", {cam: f"{rot}°" for cam, rot in rotations.items()})
             if key == ord('t'):
                 paths = save_samples(images, args.fruit, args.lot, results,
                                      getattr(args, 'training_dir', Path('dataset_naranjas/raw')))
@@ -450,10 +607,7 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
                 for camera, image in images.items():
                     references[camera] = image.copy()
                     image.save(args.evidence / f"fondo_vacio_{camera}.jpg", quality=95)
-                auto_burst = AutoBurst(cameras, args.gap_frames, args.burst_count,
-                                       interval, args.burst_min_change,
-                                       require_all=not bool(position_detector),
-                                       max_duration_seconds=burst_duration)
+                auto_burst = new_auto_burst()
                 print("Fondos de cinta vacía calibrados; retirar frutas antes de pulsar B")
             if key == ord("r") and not args.auto and not collection_mode:
                 if manual_burst is not None:
@@ -535,10 +689,11 @@ def main() -> int:
             "camara_1": args.yolo_confidence_2,
             "camara_2": args.yolo_confidence_3,
         }
-        for camera, roi_text, guide_text, path in zip(
+        for camera, roi_text, guide_text, path, rotation in zip(
                 names, (args.roi, args.roi_2, args.roi_3),
                 (args.guide_roi, args.guide_roi_2, args.guide_roi_3),
-                (args.reference, args.reference_2, args.reference_3)):
+                (args.reference, args.reference_2, args.reference_3),
+                (args.rotate, args.rotate_2, args.rotate_3)):
             roi = tuple(float(value) for value in roi_text.split(","))
             guide_roi = tuple(float(value) for value in guide_text.split(","))
             if len(roi) != 4 or len(guide_roi) != 4:
@@ -548,18 +703,27 @@ def main() -> int:
             configs[camera] = CaptureConfig(
                 roi=roi,
                 guide_roi=guide_roi,
+                min_brightness=args.min_brightness,
                 min_sharpness=args.min_sharpness if cam_sharpness is None else cam_sharpness,
                 min_contrast=base_contrast if cam_contrast is None else cam_contrast,
                 yolo_confidence=yolo_overrides.get(camera),
+                rotation=rotation,
             )
             if path:
                 with Image.open(path) as opened:
-                    references[camera] = opened.copy()
+                    references[camera] = rotate_image(opened.copy(), rotation)
         if args.image:
             images = {}
             for camera, path in zip(names, (args.image, args.image_2, args.image_3)):
                 with Image.open(path) as opened:
-                    images[camera] = opened.copy()
+                    raw_img = opened.copy()
+                if args.auto_rotate and args.position_detector and configs[camera].rotation == 0:
+                    _, rotated_img, _, _ = _best_auto_rotation(
+                        raw_img, references.get(camera), configs[camera], args.position_detector, 0
+                    )
+                    images[camera] = rotated_img
+                else:
+                    images[camera] = rotate_image(raw_img, configs[camera].rotation)
             metadata, photos, manifest = process_capture(
                 images, args.lot, args.fruit, configs, args.output, args.evidence,
                 references, args.confirm_position, args.output_framing,

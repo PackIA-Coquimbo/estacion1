@@ -17,7 +17,7 @@ from src.burst import AutoBurst, BurstCollector
 from src.config import CaptureConfig
 from src.detector import evaluate_position
 from src.image_quality import evaluate_quality
-from src.paired_capture import camera_loop, process_burst
+from src.paired_capture import camera_loop, parse_args, process_burst
 
 
 class BurstTests(unittest.TestCase):
@@ -273,6 +273,78 @@ class BurstTests(unittest.TestCase):
             self.assertEqual(len(manifests), 1)
             self.assertEqual(len(manifests[0]["vistas"]), 3)
             self.assertEqual(len(list((root / "out").rglob("*.jpg"))), 3)
+
+    def test_live_rotation_keys_and_auto_orient_preserve_three_panel_preview(self):
+        from src.detector import PositionResult
+
+        class FakeCamera:
+            def read(self):
+                return True, cv2.cvtColor(np.asarray(self_outer.first), cv2.COLOR_RGB2BGR)
+
+            def get(self, property_id):
+                return 1280 if property_id == cv2.CAP_PROP_FRAME_WIDTH else 720
+
+            def release(self):
+                pass
+
+        self_outer = self
+        cameras = ("camara_0", "camara_1", "camara_2")
+        configs = {camera: self.config for camera in cameras}
+        shown = []
+
+        class FakeDetector:
+            def __call__(self, image, _ref, _cfg, _manual=False):
+                # Pretend camara_0/portrait only detects when rotated 90/270 (720x1280).
+                if image.size == (720, 1280):
+                    return PositionResult(True, "yolo", None, {"confianza_yolo": 0.85}, (200, 400, 500, 800))
+                return PositionResult(False, "yolo", "fruta_ausente", {"mejor_confianza_yolo": 0.0})
+
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            root = Path(temporary)
+            args = SimpleNamespace(
+                camera=0, camera_2=1, camera_3=2, capture_width=1280,
+                capture_height=720, gap_frames=2, burst_count=4, burst_keep=1,
+                burst_duration=1.6, burst_interval_ms=1, burst_min_change=0,
+                burst_min_sharpness_ratio=0.7, auto=False, lot="Lote_Rot",
+                fruit="Fruta_001", output=root / "out", evidence=root / "evidence",
+                output_framing="fruit", position_detector=FakeDetector(),
+            )
+            # Press '1' (rotate camara_0 -> 90°), 'a' (auto-orient all to portrait), 'c' (capture), 'q' (quit).
+            keys = iter((ord("1"), ord("a"), ord("c"), ord("q")))
+            with patch("src.paired_capture.open_camera", side_effect=lambda *a: FakeCamera()), \
+                 patch("cv2.imshow", side_effect=lambda _name, img: shown.append(img.shape)), \
+                 patch("cv2.waitKey", side_effect=lambda _: next(keys)), \
+                 patch("cv2.destroyAllWindows"), redirect_stdout(StringIO()):
+                status = camera_loop(args, configs, {})
+            self.assertEqual(status, 0)
+            self.assertTrue(all(shape == (270, 1440, 3) for shape in shown))
+            payload = json.loads(next((root / "out").rglob("*.json")).read_text(encoding="utf-8"))
+            self.assertEqual([v["resolucion_origen_px"] for v in payload["vistas"]], [[720, 1280]] * 3)
+
+    def test_default_burst_keep_is_three_and_keeps_nine_across_three_cameras(self):
+        import sys
+
+        with patch.object(sys, "argv", ["paired_capture", "--lot", "L1"]):
+            self.assertEqual(parse_args().burst_keep, 3)
+
+        three_cameras = ("camara_0", "camara_1", "camara_2")
+        collector = BurstCollector(three_cameras, max_pairs=5, interval_seconds=0.05,
+                                   min_change=0.0, require_all=False)
+        soft_config = CaptureConfig(min_sharpness=10.0, min_contrast=5.0)
+        for i in range(5):
+            images = {camera: self.first for camera in three_cameras}
+            results = {}
+            for camera in three_cameras:
+                position = evaluate_position(self.first, self.empty, soft_config)
+                quality = evaluate_quality(self.first, soft_config, position.subject_bounds)
+                results[camera] = quality, position
+            self.assertTrue(collector.offer(images, results, i * 0.1))
+
+        selected_pairs, rejected = collector.select_best(keep_per_camera=3, min_sharpness_ratio=0.7)
+        self.assertEqual(len(selected_pairs), 3)
+        self.assertEqual(sum(len(pair) for pair in selected_pairs), 9)
+        self.assertTrue(all(set(pair) == set(three_cameras) for pair in selected_pairs))
+        self.assertEqual(len(rejected), 6)
 
 
 if __name__ == "__main__":

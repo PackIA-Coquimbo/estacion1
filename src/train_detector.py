@@ -108,6 +108,12 @@ def main():
         task.add_argument('--device',default='cpu')
         if command=='train':
             task.add_argument('--epochs',type=int,default=60)
+            task.add_argument('--degrees',type=float,default=180.0,
+                              help='Rotación aleatoria en grados (±degrees) para tolerar cámaras inclinadas')
+            task.add_argument('--hsv-h',type=float,default=0.12,
+                              help='Variación de tono para tolerar naranjas pintadas de distintos colores/estados')
+            task.add_argument('--hsv-s',type=float,default=0.7)
+            task.add_argument('--hsv-v',type=float,default=0.5)
             task.add_argument('--project',type=Path,default=Path('runs/naranjas'))
     args=parser.parse_args()
     if args.command=='label': review(args.raw)
@@ -118,9 +124,14 @@ def main():
         from ultralytics import YOLO
         model=YOLO(str(args.model))
         if args.command=='train':
-            model.train(data=str(args.data),epochs=args.epochs,imgsz=640,batch=4,
-                        device=args.device,project=str(args.project),name='detector',
-                        seed=42,workers=0,patience=15)
+            model.train(data=str(args.data),epochs=args.epochs,imgsz=640,batch=8,
+                        device=args.device,project=str(args.project.resolve()),name='detector',
+                        seed=42,workers=0,patience=30,
+                        optimizer='AdamW',lr0=0.0005,freeze=10,
+                        mosaic=0.3,erasing=0.0,close_mosaic=15,
+                        degrees=args.degrees,flipud=0.5,fliplr=0.5,
+                        hsv_h=args.hsv_h,hsv_s=args.hsv_s,hsv_v=args.hsv_v,
+                        scale=0.5,translate=0.15)
         else:
             model.val(data=str(args.data),split='test',device=args.device,imgsz=640)
 

@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from PIL import Image
-from src.train_detector import export_dataset
+from src.train_detector import export_dataset, main as train_main
 from src.training_samples import save_samples
 from src.detector import PositionResult
 from src.image_quality import QualityResult
@@ -43,6 +45,39 @@ class TrainingTests(unittest.TestCase):
             export_dataset(raw,root/'v2')
             self.assertEqual((root/'v1/provenance.json').read_bytes(),(root/'v2/provenance.json').read_bytes())
             with self.assertRaises(ValueError): export_dataset(raw,root/'v1')
+
+    def test_train_passes_rotation_invariance_arguments(self):
+        calls = []
+
+        class FakeYOLO:
+            def __init__(self, model_path):
+                self.model_path = model_path
+
+            def train(self, **kwargs):
+                calls.append(kwargs)
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = root / "data.yaml"
+            model = root / "yolov8n.pt"
+            data.write_text("names: {0: orange}\n", encoding="utf-8")
+            model.write_bytes(b"weights")
+            with patch("ultralytics.YOLO", FakeYOLO), \
+                 patch.object(sys, "argv", [
+                     "train_detector", "train", "--data", str(data), "--model", str(model), "--epochs", "5"
+                 ]):
+                train_main()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["degrees"], 180.0)
+        self.assertEqual(calls[0]["flipud"], 0.5)
+        self.assertEqual(calls[0]["fliplr"], 0.5)
+        self.assertEqual(calls[0]["hsv_h"], 0.12)
+        self.assertEqual(calls[0]["hsv_s"], 0.7)
+        self.assertEqual(calls[0]["hsv_v"], 0.5)
+        self.assertEqual(calls[0]["optimizer"], "AdamW")
+        self.assertEqual(calls[0]["lr0"], 0.0005)
+        self.assertEqual(calls[0]["freeze"], 10)
+        self.assertEqual(calls[0]["erasing"], 0.0)
 
 
 if __name__=='__main__': unittest.main()

@@ -48,7 +48,48 @@ def discover_cameras() -> list[tuple[int, str]]:
     return cameras
 
 
-def select_cameras(cameras: list[tuple[int, str]], count: int = 3) -> tuple[int, ...]:
+def preview_cameras(cameras: list[tuple[int, str]]) -> None:
+    """Muestra una foto rápida con el índice de cada cámara para distinguirlas aunque cambien de USB."""
+    import cv2
+    import numpy as np
+
+    tiles = []
+    for index, name in cameras:
+        capture = None
+        frame = None
+        try:
+            capture = open_camera("opencv", index, 640, 480)
+            for _ in range(8):
+                ok, sample = capture.read()
+                if ok and sample is not None:
+                    frame = sample
+        except RuntimeError:
+            frame = None
+        finally:
+            if capture is not None:
+                capture.release()
+        if frame is None:
+            tile = np.full((240, 320, 3), 30, dtype=np.uint8)
+            cv2.putText(tile, f"{index}: sin imagen", (12, 120),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 180, 255), 2)
+        else:
+            tile = cv2.resize(frame, (320, 240))
+        cv2.putText(tile, f"Indice {index}: {name[:20]}", (10, 28),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.65, (40, 240, 40), 2)
+        tiles.append(tile)
+    if not tiles:
+        return
+    grid = cv2.hconcat(tiles)
+    window = "PackIA - Identificar camaras USB (pulsa cualquier tecla)"
+    cv2.imshow(window, grid)
+    cv2.waitKey(0)
+    try:
+        cv2.destroyWindow(window)
+    except cv2.error:
+        pass
+
+
+def select_cameras(cameras: list[tuple[int, str]], count: int = 3, choose: bool = False) -> tuple[int, ...]:
     if not 1 <= count <= 3:
         raise ValueError("La cantidad de cámaras debe estar entre 1 y 3.")
     if len(cameras) < count:
@@ -56,11 +97,11 @@ def select_cameras(cameras: list[tuple[int, str]], count: int = 3) -> tuple[int,
             f"Se detectaron {len(cameras)} cámaras; se necesitan al menos {count}. "
             f"Conecta las {count} cámaras USB y cierra las aplicaciones que puedan usarlas."
         )
-    if len(cameras) == count:
+    if len(cameras) == count and not choose:
         return tuple(index for index, _ in cameras)
 
     print(
-        f"Se detectaron {len(cameras)} cámaras. Elige las {count} cámaras USB externas "
+        f"Se detectaron {len(cameras)} cámaras. Elige el orden de las {count} cámaras USB "
         "(excluye la integrada, si aparece):"
     )
     for index, name in cameras:
@@ -85,6 +126,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Cantidad de cámaras USB a usar (por defecto 3)")
     parser.add_argument("--collect-training", action="store_true",
                         help="Iniciar en modo recolección de ejemplos para entrenamiento")
+    parser.add_argument("--choose-cameras", action="store_true",
+                        help="Elegir manualmente el orden de los índices aunque haya exactamente 3 cámaras")
+    parser.add_argument("--preview", action="store_true",
+                        help="Mostrar una vista rápida con el índice de cada cámara antes de seleccionar")
     args, extra_args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
 
     try:
@@ -95,7 +140,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {index}: {name}")
         else:
             print("Cámaras detectadas: ninguna")
-        selected = select_cameras(cameras, count=args.cameras)
+        if args.preview and len(cameras) >= args.cameras:
+            preview_cameras(cameras)
+        selected = select_cameras(cameras, count=args.cameras, choose=args.choose_cameras)
     except (RuntimeError, ValueError, EOFError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

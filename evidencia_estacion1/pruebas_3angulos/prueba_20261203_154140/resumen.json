@@ -1,0 +1,424 @@
+{
+  "resumen": {
+    "camara_0": {
+      "total_rafaga": 8,
+      "paso_elegido": 4,
+      "sharpnesses": [
+        1295.3,
+        1297.9,
+        1305.9,
+        1306.2,
+        1307.8,
+        1305.2,
+        1305.5,
+        1306.6
+      ],
+      "yolo_confs": [
+        0.0,
+        0.0,
+        0.0,
+        0.333,
+        0.404,
+        0.456,
+        0.403,
+        0.411
+      ],
+      "mejor_archivo": "evidencia_estacion1\\pruebas_3angulos\\prueba_20261203_154140\\mejor_camara_0.jpg",
+      "pos_correct": false,
+      "pos_reason": "confianza_yolo_baja",
+      "pos_metrics": {
+        "frutas_detectadas": 0,
+        "mejor_confianza_yolo": 0.4043,
+        "umbral_yolo": 0.55,
+        "reintento_zona": true
+      },
+      "qual_accepted": true,
+      "qual_reasons": [],
+      "qual_metrics": {
+        "ancho": 1280,
+        "alto": 720,
+        "brillo": 125.6,
+        "contraste": 47.89,
+        "nitidez_laplaciano": 1307.85,
+        "fraccion_saturada": 0.0065
+      },
+      "all_dets_ge_0_05": [
+        [
+          "apple",
+          0.591,
+          [
+            409,
+            77,
+            664,
+            324
+          ]
+        ],
+        [
+          "orange",
+          0.404,
+          [
+            408,
+            77,
+            662,
+            324
+          ]
+        ],
+        [
+          "chair",
+          0.121,
+          [
+            481,
+            627,
+            742,
+            719
+          ]
+        ],
+        [
+          "person",
+          0.056,
+          [
+            481,
+            605,
+            961,
+            717
+          ]
+        ],
+        [
+          "carrot",
+          0.056,
+          [
+            653,
+            1,
+            769,
+            86
+          ]
+        ],
+        [
+          "cat",
+          0.053,
+          [
+            801,
+            609,
+            962,
+            719
+          ]
+        ]
+      ],
+      "rotaciones": {
+        "90": {
+          "full_frame_orange_confs": [
+            0.346
+          ],
+          "pipeline_correct": false,
+          "pipeline_reason": "confianza_yolo_baja",
+          "pipeline_metrics": {
+            "frutas_detectadas": 0,
+            "mejor_confianza_yolo": 0.3458,
+            "umbral_yolo": 0.55,
+            "reintento_zona": true
+          }
+        },
+        "180": {
+          "full_frame_orange_confs": [],
+          "pipeline_correct": false,
+          "pipeline_reason": "fruta_ausente",
+          "pipeline_metrics": {
+            "frutas_detectadas": 0,
+            "mejor_confianza_yolo": 0.0,
+            "umbral_yolo": 0.55,
+            "reintento_zona": true
+          }
+        },
+        "270": {
+          "full_frame_orange_confs": [
+            0.582
+          ],
+          "pipeline_correct": true,
+          "pipeline_reason": null,
+          "pipeline_metrics": {
+            "confianza_yolo": 0.5817,
+            "frutas_detectadas": 1,
+            "umbral_yolo": 0.55,
+            "reintento_zona": false,
+            "ancho_fruta_px": 250,
+            "alto_fruta_px": 254
+          }
+        }
+      }
+    },
+    "camara_1": {
+      "total_rafaga": 8,
+      "paso_elegido": 1,
+      "sharpnesses": [
+        1302.7,
+        1309.5,
+        1306.9,
+        1308.3,
+        1307.2,
+        1306.2,
+        1302.2,
+        1302.2
+      ],
+      "yolo_confs": [
+        0.274,
+        0.301,
+        0.27,
+        0.0,
+        0.0,
+        0.335,
+        0.284,
+        0.0
+      ],
+      "mejor_archivo": "evidencia_estacion1\\pruebas_3angulos\\prueba_20261203_154140\\mejor_camara_1.jpg",
+      "pos_correct": false,
+      "pos_reason": "confianza_yolo_baja",
+      "pos_metrics": {
+        "frutas_detectadas": 0,
+        "mejor_confianza_yolo": 0.3014,
+        "umbral_yolo": 0.55,
+        "reintento_zona": true
+      },
+      "qual_accepted": true,
+      "qual_reasons": [],
+      "qual_metrics": {
+        "ancho": 1280,
+        "alto": 720,
+        "brillo": 132.97,
+        "contraste": 57.61,
+        "nitidez_laplaciano": 1309.46,
+        "fraccion_saturada": 0.049
+      },
+      "all_dets_ge_0_05": [
+        [
+          "mouse",
+          0.951,
+          [
+            379,
+            395,
+            507,
+            578
+          ]
+        ],
+        [
+          "keyboard",
+          0.242,
+          [
+            0,
+            548,
+            238,
+            716
+          ]
+        ],
+        [
+          "tv",
+          0.096,
+          [
+            0,
+            4,
+            193,
+            335
+          ]
+        ],
+        [
+          "keyboard",
+          0.068,
+          [
+            0,
+            465,
+            357,
+            712
+          ]
+        ],
+        [
+          "handbag",
+          0.063,
+          [
+            1018,
+            336,
+            1273,
+            614
+          ]
+        ],
+        [
+          "apple",
+          0.055,
+          [
+            617,
+            230,
+            752,
+            366
+          ]
+        ]
+      ],
+      "rotaciones": {
+        "90": {
+          "full_frame_orange_confs": [],
+          "pipeline_correct": false,
+          "pipeline_reason": "fruta_ausente",
+          "pipeline_metrics": {
+            "frutas_detectadas": 0,
+            "mejor_confianza_yolo": 0.0,
+            "umbral_yolo": 0.55,
+            "reintento_zona": true
+          }
+        },
+        "180": {
+          "full_frame_orange_confs": [],
+          "pipeline_correct": false,
+          "pipeline_reason": "fruta_ausente",
+          "pipeline_metrics": {
+            "frutas_detectadas": 0,
+            "mejor_confianza_yolo": 0.0,
+            "umbral_yolo": 0.55,
+            "reintento_zona": true
+          }
+        },
+        "270": {
+          "full_frame_orange_confs": [],
+          "pipeline_correct": false,
+          "pipeline_reason": "confianza_yolo_baja",
+          "pipeline_metrics": {
+            "frutas_detectadas": 0,
+            "mejor_confianza_yolo": 0.4231,
+            "umbral_yolo": 0.55,
+            "reintento_zona": true
+          }
+        }
+      }
+    },
+    "camara_2": {
+      "total_rafaga": 8,
+      "paso_elegido": 5,
+      "sharpnesses": [
+        1070.0,
+        1073.7,
+        1075.5,
+        1078.1,
+        1076.7,
+        1078.7,
+        1075.9,
+        1075.9
+      ],
+      "yolo_confs": [
+        0.21,
+        0.298,
+        0.276,
+        0.317,
+        0.232,
+        0.213,
+        0.177,
+        0.215
+      ],
+      "mejor_archivo": "evidencia_estacion1\\pruebas_3angulos\\prueba_20261203_154140\\mejor_camara_2.jpg",
+      "pos_correct": false,
+      "pos_reason": "confianza_yolo_baja",
+      "pos_metrics": {
+        "frutas_detectadas": 0,
+        "mejor_confianza_yolo": 0.2129,
+        "umbral_yolo": 0.55,
+        "reintento_zona": true
+      },
+      "qual_accepted": true,
+      "qual_reasons": [],
+      "qual_metrics": {
+        "ancho": 1280,
+        "alto": 720,
+        "brillo": 113.29,
+        "contraste": 59.4,
+        "nitidez_laplaciano": 1078.65,
+        "fraccion_saturada": 0.037
+      },
+      "all_dets_ge_0_05": [
+        [
+          "motorcycle",
+          0.319,
+          [
+            840,
+            5,
+            1278,
+            700
+          ]
+        ],
+        [
+          "scissors",
+          0.212,
+          [
+            602,
+            1,
+            1037,
+            181
+          ]
+        ],
+        [
+          "apple",
+          0.088,
+          [
+            606,
+            85,
+            843,
+            375
+          ]
+        ],
+        [
+          "person",
+          0.086,
+          [
+            889,
+            172,
+            1279,
+            711
+          ]
+        ],
+        [
+          "sports ball",
+          0.066,
+          [
+            606,
+            86,
+            844,
+            374
+          ]
+        ]
+      ],
+      "rotaciones": {
+        "90": {
+          "full_frame_orange_confs": [],
+          "pipeline_correct": false,
+          "pipeline_reason": "fruta_ausente",
+          "pipeline_metrics": {
+            "frutas_detectadas": 0,
+            "mejor_confianza_yolo": 0.0,
+            "umbral_yolo": 0.55,
+            "reintento_zona": true
+          }
+        },
+        "180": {
+          "full_frame_orange_confs": [
+            0.052
+          ],
+          "pipeline_correct": false,
+          "pipeline_reason": "confianza_yolo_baja",
+          "pipeline_metrics": {
+            "frutas_detectadas": 0,
+            "mejor_confianza_yolo": 0.388,
+            "umbral_yolo": 0.55,
+            "reintento_zona": true
+          }
+        },
+        "270": {
+          "full_frame_orange_confs": [],
+          "pipeline_correct": false,
+          "pipeline_reason": "fruta_ausente",
+          "pipeline_metrics": {
+            "frutas_detectadas": 0,
+            "mejor_confianza_yolo": 0.0,
+            "umbral_yolo": 0.55,
+            "reintento_zona": true
+          }
+        }
+      }
+    }
+  },
+  "manifiesto": "evidencia_estacion1\\rechazadas\\prueba_20261203_154140\\captura_20261203T184155621918Z_9a7207d2.json",
+  "estado_captura": "repetir_captura"
+}
