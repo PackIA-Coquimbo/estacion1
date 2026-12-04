@@ -61,9 +61,12 @@ validación estadística.
 
 Con el modelo propio y umbral 0,55, la primera vista tuvo confianza entre 0,335
 y 0,351 y **0/14** detecciones aceptadas; la segunda, entre 0,719 y 0,750 y
-**14/14**. El filtro de calidad fotográfica aprobó las tomas de ambas cámaras.
-Por tanto, el problema observado de la primera vista es la confianza del
-detector, no el enfoque. No se redujo el umbral por falta de negativos. El
+**14/14**. Cuando no hay detección, el filtro calcula métricas sobre el cuadro
+completo; no debe interpretarse como aprobación del recorte de fruta. En una
+imagen de control, al probar temporalmente el umbral 0,30, el modelo localizó
+la pieza de la primera cámara con confianza 0,335 y el recorte pasó nitidez,
+brillo y contraste. El problema observado apunta a la confianza del detector
+en esa vista. No se redujo el umbral operativo por falta de negativos. El
 diagnóstico se reproduce con `tools/calibrar_dos_camaras.py`; sus fotografías
 y reporte detallado quedan en `logs/`, fuera de Git.
 

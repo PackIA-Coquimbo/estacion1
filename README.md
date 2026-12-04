@@ -22,7 +22,8 @@ operar con dos. Para medir el montaje actual sin publicar imágenes:
 
 Usa una carpeta de salida nueva en cada ejecución. La herramienta espera que
 ambas cámaras superen la imagen negra inicial, guarda originales locales y mide
-YOLO y calidad fotográfica. Los [resultados medidos](docs/estado_implementacion.md)
+YOLO y calidad fotográfica. Si YOLO no encuentra la fruta, las métricas de calidad
+corresponden al cuadro entero. Los [resultados medidos](docs/estado_implementacion.md)
 explican la diferencia de confianza entre las dos vistas.
 
 ## Instalación
