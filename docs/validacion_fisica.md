@@ -16,6 +16,29 @@ No comprar hardware adicional antes de medir qué limita el sistema.
 
 ## Ensayo independiente
 
+### Montaje provisional de dos USB
+
+Mientras haya solo dos cámaras USB, se puede medir el ciclo físico sin enviar
+ningún paquete a E2. `tools/ensayar_ciclo_dos_usb.py` abre y estabiliza los dos
+dispositivos, prepara YOLO y después inicia un ciclo de 4 s sobre la pieza fija:
+
+```powershell
+.\.venv\Scripts\python.exe -B tools/ensayar_ciclo_dos_usb.py --camera 1 --camera-2 2 --lot Ensayo_pista --fruit N001 --output logs/ensayo_pista_N001
+```
+
+Usar una carpeta nueva por intento. El resultado conserva las vistas reales,
+los conteos por cámara y latencias en `trial.json` y evidencia local. La tercera
+cámara aparece explícitamente como faltante, por lo que el estado correcto es
+`INCOMPLETE`. Esta prueba sirve para medir adquisición y preparación con el
+montaje actual; no valida todavía entrega a E2 ni una captura completa de tres.
+
+Para negativos y variedad, usar `tools/calibrar_dos_camaras.py --scene empty`
+con la cinta vacía y `--scene orange --fruit-id N001 --lot-id Ensayo_pista`
+para cada pieza real. Guardar todas las vistas de una misma pieza con el mismo
+ID, aunque se gire. Los datos quedan pendientes de revisión humana antes de
+entrenar. No calcular una tasa de generalización usando múltiples fotogramas
+de una sola pieza como si fueran naranjas independientes.
+
 Reservar al menos **30 ejemplares físicos que no se usaron para entrenar**.
 Si son artificiales, informar ese alcance. No sustituirlos por 30 giros de las
 mismas piezas. La disponibilidad actual de unas 20 no satisface todavía ese

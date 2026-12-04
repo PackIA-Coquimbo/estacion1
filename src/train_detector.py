@@ -56,20 +56,22 @@ def export_dataset(raw, destination):
              and not r.get('training_exclusion')]
     groups=sorted({r['fruit_group'] for _,r in samples},
                   key=lambda g:hashlib.sha256(g.encode()).hexdigest())
-    if len(groups)<3:
+    positive_groups=sorted({r['fruit_group'] for _,r in samples if r['boxes']},
+                           key=lambda g:hashlib.sha256(g.encode()).hexdigest())
+    if len(positive_groups)<3:
         raise ValueError('Se necesitan al menos tres frutas físicas etiquetadas; eso solo permite probar el flujo, no demostrar precisión')
     split_path=raw/'group_splits.json'
     splits=json.loads(split_path.read_text(encoding='utf-8')) if split_path.exists() else {}
     if not splits:
-        count=len(groups); validation=max(1,round(count*.15)); test=max(1,round(count*.15))
+        count=len(positive_groups); validation=max(1,round(count*.15)); test=max(1,round(count*.15))
         splits={g:('val' if i<validation else 'test' if i<validation+test else 'train')
-                for i,g in enumerate(groups)}
+                for i,g in enumerate(positive_groups)}
     for group in groups:
         if group not in splits:
             bucket=int(hashlib.sha256(group.encode()).hexdigest(),16)%100
             splits[group]='train' if bucket<70 else 'val' if bucket<85 else 'test'
-    if {splits[g] for g in groups}!={'train','val','test'}:
-        raise ValueError('Faltan frutas revisadas en alguno de los conjuntos persistidos')
+    if {splits[g] for g in positive_groups}!={'train','val','test'}:
+        raise ValueError('Faltan frutas positivas revisadas en alguno de los conjuntos persistidos')
     prepared=[]
     positives={split:0 for split in ('train','val','test')}
     for path,record in samples:

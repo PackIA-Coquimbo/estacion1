@@ -1,0 +1,95 @@
+{
+  "date_local": "2026-12-04",
+  "mode": "physical_two_usb_provisional",
+  "physical_oranges_confirmed_in_cycle": 5,
+  "camera_indices": [1, 2],
+  "image_size_px": [1280, 720],
+  "startup_black_seconds_observed": "approximately 3 to 5",
+  "empty_belt": {
+    "frames_per_camera": [14, 14],
+    "detections_at_0_30": [0, 0],
+    "limitations": "Single empty scene and one lighting condition"
+  },
+  "red_handled_tool": {"frames_per_camera": [14, 14], "detections_at_0_30": [0, 0]},
+  "hand_in_scan_zone": {"frames_per_camera": [14, 14], "detections_at_0_30": [0, 0]},
+  "M01": {
+    "threshold": 0.55,
+    "candidate_counts": [8, 8, 0],
+    "valid_selected_images": 2,
+    "selected_confidences": [0.8853, 0.9169],
+    "latency_total_ms": 3034.75,
+    "image_format": "JPEG",
+    "saved_size_px": [480, 640],
+    "image_hashes_verified": true,
+    "capture_status": "INCOMPLETE",
+    "reason": "Third camera not connected",
+    "followup_burst_valid_frames": [14, 14]
+  },
+  "M02": {
+    "threshold": 0.55,
+    "candidate_counts": [11, 10, 0],
+    "valid_selected_images": 2,
+    "selected_confidences": [0.887, 0.9578],
+    "latency_total_ms": 3057.668,
+    "capture_status": "INCOMPLETE",
+    "reason": "Third camera not connected",
+    "followup_burst_valid_frames": [14, 14]
+  },
+  "M03": {
+    "threshold": 0.55,
+    "candidate_counts": [11, 10, 0],
+    "valid_selected_images": 2,
+    "selected_confidences": [0.6618, 0.9582],
+    "latency_total_ms": 3021.74,
+    "capture_status": "INCOMPLETE",
+    "reason": "Third camera not connected",
+    "followup_burst_valid_frames": [14, 14]
+  },
+  "M04": {
+    "threshold": 0.55,
+    "candidate_counts": [15, 15, 0],
+    "valid_selected_images": 2,
+    "selected_confidences": [0.9237, 0.6207],
+    "latency_total_ms": 2970.391,
+    "capture_status": "INCOMPLETE",
+    "reason": "Third camera not connected",
+    "followup_burst_valid_frames": [14, 14]
+  },
+  "M05": {
+    "threshold": 0.55,
+    "candidate_counts": [12, 11, 0],
+    "valid_selected_images": 2,
+    "selected_confidences": [0.8143, 0.8726],
+    "latency_total_ms": 3080.893,
+    "capture_status": "INCOMPLETE",
+    "reason": "Third camera not connected",
+    "followup_burst_valid_frames": [14, 14]
+  },
+  "five_piece_two_usb_summary": {
+    "valid_two_view_cycles": 5,
+    "complete_three_view_cycles": 0,
+    "total_candidates_two_cameras": 111,
+    "rejected_candidates": 0,
+    "mean_latency_total_ms": 3033.088,
+    "max_latency_total_ms": 3080.893,
+    "images_ready_for_human_review": 48
+  },
+  "generic_vs_custom_small_probe": {
+    "threshold": 0.55,
+    "representative_images": 10,
+    "generic_detected": 3,
+    "custom_detected": 10,
+    "independent_model_evaluation": false
+  },
+  "production_threshold_changed": false,
+  "three_logical_view_replay": {
+    "source": "Two physical webcams; third view repeats the first webcam",
+    "candidate_counts": [7, 6, 6],
+    "capture_status": "READY",
+    "latency_total_ms": 3233.995,
+    "third_usb_performance_validated": false,
+    "delivered_to_e2": false
+  },
+  "delivered_to_e2": false,
+  "physical_target_validated": false
+}

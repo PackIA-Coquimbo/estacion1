@@ -23,7 +23,7 @@ disco, sin transmisión real. No se modificaron repositorios de otras estaciones
 | Verificación | Resultado | Alcance |
 |---|---|---|
 | Suite original antes de cambios | 42 pruebas aprobadas | Base E1 `5a5ae09` |
-| Suite final | 72 pruebas aprobadas en 16,725 s | Windows, Python 3.14.5, sin cámaras |
+| Suite actual | 79 pruebas aprobadas en 29,788 s | Windows, Python 3.14.5 |
 | Dependencias | `pip check` sin incompatibilidades | Entorno de revisión CPU |
 | Simulación integral | 30 identidades, 27 paquetes completos, 3 fallos inyectados | Detector, reloj y clasificador sintéticos |
 | Entrega simulada E2 | 27 resultados agrupados, 0 reenvíos en segundo barrido | Copia del receptor E2 `1901d1e`, configurado para 3 fotos |
@@ -76,8 +76,57 @@ falta acordar si el equipo añadirá un concentrador alimentado y una tercera
 cámara o si E2 aceptará dos vistas. La herramienta diagnóstica de dos cámaras
 no publica paquetes para E2 ni afirma cumplimiento del ciclo de producción.
 
-Faltan cámaras, piezas y cinta para calibrar exposición, enfoque, orientación,
-umbrales y cantidad efectiva de candidatas. Falta ensayar negativos y al menos
+En la sesión siguiente, la cinta vacía, una herramienta de mango rojo y una
+mano dentro de la zona produjeron **0 falsas detecciones en 84 fotogramas**
+(28 por escena) con un umbral exploratorio de 0,30. Las tres escenas se
+comprobaron visualmente. Es una muestra breve con una luz y un montaje; no
+demuestra ausencia general de falsos positivos.
+
+Una pieza fija identificada como M01 se ensayó con las dos USB y el umbral
+operativo 0,55. El ciclo recibió ocho candidatas por cámara, seleccionó una
+foto válida por cada una y preparó dos JPG de 480 × 640 con SHA-256 correcto
+en **3034,75 ms**. Sus confianzas elegidas fueron 0,8853 y 0,9169. Una ráfaga
+adicional de dos segundos aprobó 14/14 fotogramas por cámara. El paquete quedó
+`INCOMPLETE` por ausencia deliberada de la tercera cámara; no se publicó a E2.
+Son medidas de **una sola pieza física** en esta sesión, no una tasa de éxito
+generalizable. El script `tools/ensayar_ciclo_dos_usb.py` reproduce el ensayo.
+
+Como prueba de carga de tres entradas, se repitió el ciclo con tres archivos
+de M01: dos vistas reales y una **segunda toma de la primera webcam**. El modelo
+preparado seleccionó 7, 6 y 6 candidatas por cámara lógica y produjo `READY`
+en **3233,995 ms**. Comprueba procesamiento y escritura de tres entradas bajo
+ese escenario; no demuestra velocidad de una tercera cámara USB ni tres ángulos
+independientes. No se envió ese paquete de ensayo a E2.
+
+En cinco piezas físicas distintas (M01–M05), cada intento de cuatro segundos
+produjo **una vista válida por webcam**, sin rechazos entre las 111 candidatas
+evaluadas. El promedio de preparación fue **3033,088 ms**, con máximo
+**3080,893 ms**. Las ráfagas de control aportaron 14/14 vistas válidas por
+cámara para cada pieza. La confianza seleccionada más baja fue 0,6207 en M04;
+M03 obtuvo 0,6618 en su ángulo más difícil. Las cinco capturas permanecen
+`INCOMPLETE` por la tercera webcam ausente y **0/5 paquetes** se entregaron a
+E2. No se utiliza 5/5 para afirmar la meta de 95 %: hacen falta 30 naranjas
+independientes del entrenamiento y la tercera cámara o un nuevo contrato E2.
+
+En diez fotogramas representativos de M01–M05, el detector genérico
+`yolov8n.pt` localizó 3/10 y el propio 10/10 al umbral 0,55. Es una
+comparación exploratoria con cinco piezas de prueba, no una evaluación
+independiente de modelos ni una medida para fruta natural.
+
+Se importaron 6 vistas de cada una de M01–M05, más 6 del fondo vacío, 6 de
+la herramienta y 6 de la mano en `dataset_naranjas/raw/`,
+con grupos distintos y `reviewed: false`. Ninguna se ha etiquetado, exportado
+ni utilizado para entrenar. El exportador ahora reserva imágenes positivas en
+los conjuntos de entrenamiento, validación y prueba aunque existan grupos
+que solo contienen negativos. Falta revisión humana de todos los recuadros.
+
+Para la vista débil de la pieza anterior, bajar experimentalmente el umbral a
+0,30 recuperó 14/14 fotogramas guardados, pero ese contraste utiliza el mismo
+ejemplar y el fondo vacío anterior. No justifica cambiar el valor de producción.
+
+Faltan la tercera cámara y más piezas para calibrar exposición, enfoque,
+orientación, umbrales y cantidad efectiva de candidatas. Faltan negativos más
+variados y al menos
 30 ejemplares independientes del entrenamiento. La entrega con el modelo real
 E2 y la sincronización E6 necesitan una sesión conjunta. Si las estaciones usan
 equipos distintos, todavía debe acordarse el transporte.
@@ -87,6 +136,32 @@ garantías a la captura clásica. El sello y la telemetría final se escriben de
 del punto de preparación medido. El presupuesto local no constituye una garantía
 de tiempo real estricto desde la parada física. Véanse
 [integración](integracion.md) y [validación física](validacion_fisica.md).
+
+## Relación con el calibre de E3 y trazabilidad E5
+
+Las fotos aportadas por el equipo muestran en E3 la fruta en la cinta, un
+diámetro de **61,2 mm**, calibre **mediano** y contadores por tamaño. El
+[repositorio de E3](https://github.com/PackIA-Coquimbo/estacion3) confirma
+que ellos detectan el contorno, calibran píxeles a milímetros y deciden el
+calibre. E1 no debe copiar ese resultado desde su propio recorte: sus vistas
+no están calibradas para medir diámetro físico.
+E3 combina varias mediciones por fruta con una mediana; en E1 la operación
+equivalente es evaluar una ráfaga y conservar una foto por cámara, ya
+implementada. El modelo de segmentación de E3 podría estudiarse como
+comparador futuro, pero sus pesos responden a otra cámara, otra vista y otra
+tarea. No se sustituyeron los pesos de E1 sin una prueba sobre el montaje E1.
+
+La integración más importante es conservar la identidad. Según la
+[propuesta de E3](https://github.com/PackIA-Coquimbo/estacion3/blob/main/docs/cambios_e5_y_estaciones.md),
+E3 busca en E5 la fruta más antigua registrada por E1 que todavía no tiene
+lectura E3. E1 ya mantenía el mismo `id_fruta` durante reintentos y lo incluía
+en el paquete E2; faltaba registrar la lectura en E5. Se añadió
+`src.send_e5`, un proceso optativo que toma solo capturas `READY`, envía el
+JSON v3 de E1 y después una fotografía a E5. Congela el mensaje, verifica
+la respuesta y guarda recibos para reintentar en orden. Sus pruebas son
+locales con emisores simulados: **no se ha contactado la API física de E5**.
+En la interfaz E1 se separó el panel de estado de las vistas de cámara y se
+muestran la fruta, el lote, el tiempo del ciclo y conteos de esta sesión.
 
 Las salidas y evidencias antiguas dejaron de estar versionadas para que una
 instalación nueva no envíe ejemplos históricos. Se conservaron físicamente en

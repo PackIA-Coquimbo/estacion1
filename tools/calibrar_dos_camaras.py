@@ -19,7 +19,8 @@ from src.paired_capture import rotate_image
 from src.yolo_detector import YoloOrangeDetector
 
 
-def collect(indices, output, seconds=2., interval=.15, rotations=(0, 0), confidence=.55):
+def collect(indices, output, seconds=2., interval=.15, rotations=(0, 0), confidence=.55,
+            scene='unknown', fruit_id=None, lot_id=None):
     if len(indices) != 2 or len(set(indices)) != 2 or seconds <= 0 or interval <= 0:
         raise ValueError('Se requieren dos índices distintos y tiempos positivos')
     output = Path(output)
@@ -35,7 +36,7 @@ def collect(indices, output, seconds=2., interval=.15, rotations=(0, 0), confide
             ready_by = time.monotonic() + 10.
             while time.monotonic() < ready_by:
                 frame, error = captures[index].snapshot()
-                if frame is not None and float(np.mean(frame.pixels)) > 5:
+                if frame is not None and float(np.mean(frame.pixels[::32, ::32])) > 5:
                     break
                 time.sleep(.05)
             else:
@@ -58,7 +59,8 @@ def collect(indices, output, seconds=2., interval=.15, rotations=(0, 0), confide
     detector.warmup((1280, 720))
     report = {'mode': 'diagnostic_only', 'timestamp': datetime.now(timezone.utc).isoformat(),
               'physical_oranges_counted': 0, 'indices': list(indices), 'seconds_requested': seconds,
-              'confidence': confidence, 'cameras': []}
+              'confidence': confidence, 'scene': scene, 'fruit_id': fruit_id, 'lot_id': lot_id,
+              'cameras': []}
     for index, rotation in zip(indices, rotations):
         rows = []
         config = CaptureConfig(min_contrast=10, rotation=rotation)
@@ -92,9 +94,13 @@ if __name__ == '__main__':
     parser.add_argument('--rotate', type=int, choices=(0, 90, 180, 270), default=0)
     parser.add_argument('--rotate-2', type=int, choices=(0, 90, 180, 270), default=0)
     parser.add_argument('--confidence', type=float, default=.55)
+    parser.add_argument('--scene', choices=('unknown', 'orange', 'empty', 'hand', 'other'), default='unknown')
+    parser.add_argument('--fruit-id', help='ID de la pieza física; repetirlo para sus giros')
+    parser.add_argument('--lot-id', help='ID de la sesión de prueba')
     args = parser.parse_args()
     result = collect((args.camera, args.camera_2), args.output, args.seconds,
-                     args.interval, (args.rotate, args.rotate_2), args.confidence)
+                     args.interval, (args.rotate, args.rotate_2), args.confidence,
+                     args.scene, args.fruit_id, args.lot_id)
     print(json.dumps({'report': str(args.output/'report.json'),
         'cameras': [{key: row[key] for key in ('index', 'frames', 'valid_frames')}
                     for row in result['cameras']]}, ensure_ascii=False))

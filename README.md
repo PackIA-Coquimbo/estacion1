@@ -9,8 +9,10 @@ artificiales; no se ha demostrado su rendimiento sobre naranjas naturales.
 El modo recomendado es `--timed-cycle`: lectura independiente de cámaras,
 inferencia fuera de la interfaz, selección por cámara e identidad estable de la
 fruta. El presupuesto es de cuatro segundos desde el inicio local del ciclo hasta
-la preparación de imágenes y manifiesto. **Falta validarlo con las cámaras y la
-cinta.** E2 y el transporte real de E6 también requieren una prueba conjunta.
+la preparación de imágenes y manifiesto. Se ensayó con dos USB en la cinta:
+cinco piezas dieron dos vistas válidas en unos 3,03 s de promedio. **No hay
+entrega de tres vistas** hasta incorporar la tercera cámara o acordar otro
+contrato con E2. E2, E3, E5 y E6 todavía requieren una prueba conjunta.
 
 **Montaje actual:** hay dos webcams USB conectadas. El ciclo de entrega de tres
 vistas todavía requiere una tercera entrada o un acuerdo explícito con E2 para
@@ -24,7 +26,9 @@ Usa una carpeta de salida nueva en cada ejecución. La herramienta espera que
 ambas cámaras superen la imagen negra inicial, guarda originales locales y mide
 YOLO y calidad fotográfica. Si YOLO no encuentra la fruta, las métricas de calidad
 corresponden al cuadro entero. Los [resultados medidos](docs/estado_implementacion.md)
-explican la diferencia de confianza entre las dos vistas.
+explican la diferencia de confianza entre las dos vistas. La interfaz del ciclo
+muestra fruta actual, cámaras listas, tiempo restante y conteos de capturas
+listas o incompletas durante la sesión.
 
 ## Instalación
 
@@ -122,6 +126,26 @@ liberan si el proceso termina; su archivo persistente no debe borrarse en uso.
 La integración implementada requiere acceso a **la misma carpeta**. Si E1 y E2
 corren en computadores distintos, falta acordar y probar el transporte. No hay
 un servidor HTTP implementado ni una integración de red validada.
+
+## Registrar la fruta en E5 para su seguimiento en E3
+
+E3 mide el diámetro y clasifica el calibre. Para asociar esa medida con la
+fruta correcta consulta en E5 el `id_fruta` que asigna E1. El emisor opcional
+de E1 registra cada paquete `READY` en E5 con su contrato v3, en orden, y
+después sube una fotografía seleccionada. Se inicia aparte del emisor E2,
+cuando E5 esté accesible:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.send_e5 --lot LOTE-2026-12-A --base-url http://192.168.0.10:8000 --watch
+```
+
+La URL es la prevista por E5, no una conexión física validada. E1 guarda el
+mensaje y su hora para reintentar sin duplicar identidades. El proceso **no
+publica capturas incompletas**. Si una captura falla, conservar la misma fruta
+y repetir con `C` antes de que avance a E3. Usar un ID inicial de ancho fijo y
+único entre lotes mediante `--fruit`; avanzar con `N` solo tras cambiar la
+pieza. El [flujo E1→E5→E3 y sus límites](docs/integracion.md#registro-en-e5-para-que-e3-conserve-la-identidad)
+detalla el contrato y los acuerdos pendientes.
 
 ## Recopilar datos y entrenar
 

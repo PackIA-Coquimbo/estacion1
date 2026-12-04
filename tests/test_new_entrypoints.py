@@ -5,12 +5,26 @@ import unittest
 from unittest.mock import patch
 
 from src import paired_capture, windows_camera_launcher
-from src.timed_capture import CycleRunner, DuplicateFruitError
+from src.timed_capture import CycleRunner, DuplicateFruitError, cameras_ready
+from src.async_capture import Frame
+from src.capture_cycle import CAMERAS
 from test_capture_cycle import CONFIGS, selected_cycle
 from src.cycle_output import snapshot, prepare_capture
 
 
 class EntrypointTests(unittest.TestCase):
+    def test_cycle_waits_for_all_three_recent_nonblack_frames(self):
+        import numpy as np
+        frames = {camera: Frame(1, 1., np.full((8, 8, 3), 60, dtype=np.uint8))
+                  for camera in CAMERAS}
+        self.assertTrue(cameras_ready(frames, 1.1))
+        frames[CAMERAS[0]] = Frame(1, 1., np.zeros((8, 8, 3), dtype=np.uint8))
+        self.assertFalse(cameras_ready(frames, 1.1))
+        frames[CAMERAS[0]] = Frame(1, .4, np.full((8, 8, 3), 60, dtype=np.uint8))
+        self.assertFalse(cameras_ready(frames, 1.1))
+        del frames[CAMERAS[2]]
+        self.assertFalse(cameras_ready(frames, 1.1))
+
     def test_collection_cli_skips_yolo_and_dispatches_to_responsive_collector(self):
         with patch.object(sys, 'argv', ['capture', '--lot', 'L1', '--collect-training',
                                       '--camera', '0', '--camera-2', '1', '--camera-3', '2']), \

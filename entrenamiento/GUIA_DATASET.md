@@ -30,6 +30,18 @@ Los registros en `dataset_naranjas/raw` empiezan sin revisar. El guardado puede
 tener menos de tres cámaras si falta señal; no confundirlo con un paquete válido
 para E2. No mover fotos entre identidades para completar una captura.
 
+Si se tomaron ráfagas con `tools/calibrar_dos_camaras.py`, importar una selección
+pequeña por posición física después de verificar visualmente la escena:
+
+```powershell
+.\.venv\Scripts\python.exe -B tools/importar_calibracion_dataset.py --source logs/muestras_M01 --lot Ensayo_pista --fruit M01 --scene orange --per-camera 3
+```
+
+Para una escena vacía usar otro ID de grupo y `--scene empty`. El importador
+deja las cajas sin revisar; conserva las fotos originales de diagnóstico.
+Varias imágenes consecutivas de la misma pieza comparten grupo, por lo que no
+aumentan la cantidad de frutas independientes del conjunto de prueba.
+
 ```powershell
 .\.venv\Scripts\python.exe -m src.train_detector label --raw dataset_naranjas/raw --review-all
 ```

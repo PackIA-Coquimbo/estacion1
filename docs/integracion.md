@@ -105,3 +105,51 @@ transporte explícito con identidad, imágenes, confirmación, deduplicación y
 recuperación. HTTP multipart sería una opción a evaluar, no código existente.
 Con E6 falta fijar la señal real de parada, el contrato de resultado y el
 comportamiento de la cinta ante un intento incompleto.
+
+## Registro en E5 para que E3 conserve la identidad
+
+La [interfaz de E3](https://github.com/PackIA-Coquimbo/estacion3) muestra la
+medida en milímetros, el calibre y los conteos por categoría. Esa medida es
+responsabilidad de E3: E1 selecciona fotos nítidas y mantiene la identidad de
+la pieza, pero no convierte píxeles de sus webcams a milímetros.
+
+E3 consulta a E5 la siguiente fruta registrada por E1 que aún no tiene medida
+de E3. Su [acuerdo de integración](https://github.com/PackIA-Coquimbo/estacion3/blob/main/docs/cambios_e5_y_estaciones.md)
+requiere un `id_fruta` por pieza física, registros en orden y cambio de lote
+solo con la cinta vacía. Una captura repetida conserva `id_fruta` y cambia
+`id_captura`. La interfaz de E1 ahora muestra lote, fruta, estado del ciclo,
+cámaras utilizables y conteos de capturas listas e incompletas **de esta
+sesión**; no muestra el calibre de E3 ni afirma que E2/E5 ya recibieron algo.
+
+`src.send_e5` publica, por separado del envío a E2, el
+[contrato v3 de E5 para E1](https://github.com/PackIA-Coquimbo/estacion5/blob/main/docs/formato_datos/E1.json):
+`POST /api/v1/ingest/e1` con `id_lote`, `id_fruta`, `estacion`, `timestamp`
+con zona y tres datos (`validez_imagen`, `estado_captura`, `posicion_correcta`).
+Después sube a `/api/v1/ingest/e1/imagen` la vista seleccionada de mayor
+nitidez. No envía capturas incompletas; comprueba el sello READY de tres
+vistas, la huella SHA-256 y la identidad de la respuesta. Congela el mismo
+JSON con su `timestamp` antes del primer POST, deja constancia local de cada
+etapa y lo reintenta sin inventar otro `id_fruta`. Procesa las capturas por
+fecha del manifiesto; un error detiene la cola para no adelantar otra fruta.
+
+Para iniciarlo **solo cuando E5 esté disponible** y el lote esté limpio:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.send_e5 --lot LOTE-2026-12-A --base-url http://192.168.0.10:8000 --watch
+```
+
+La URL es un ejemplo de la guía de E5, no una dirección comprobada en la red
+actual. El proceso no se inicia automáticamente. Debe permanecer activo junto
+al capturador; E2 conserva su emisor aparte. Si solo se desea comprobar el
+registro JSON, `--without-image` omite la foto del dashboard E5. Los recibos
+quedan en `salidas_estacion2/.e5_receipts/`, fuera de Git. Los ID iniciales
+`N001` o `M-0001` son ejemplos: para una ejecución real el equipo debe usar
+un ID único también respecto de otros lotes, con número de ancho fijo, y
+pasarlo con `--fruit`. E5 rechaza el mismo ID en dos lotes diferentes.
+
+Una fruta con captura `INCOMPLETE` no se registra en E5. Hasta acordar un
+protocolo de fallas con E6 y E3, la pieza debe permanecer detenida para
+reintentar con el mismo `id_fruta`; si la cinta la deja pasar, E3 podría
+asignar su medida a la siguiente fruta. Falta probar físicamente E1→E5→E3
+con la API real, la cinta y relojes sincronizados. E3 ha probado su asociación
+con E5 mediante simulación, no con este emisor de E1.
