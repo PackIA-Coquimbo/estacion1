@@ -16,6 +16,12 @@ class YoloOrangeDetector:
         if not self.orange_ids:
             raise RuntimeError("El modelo debe incluir la clase orange")
 
+    def warmup(self, size=(1280, 720)):
+        """Load lazy inference kernels before a physical four-second cycle starts."""
+        from PIL import Image
+        self.model.predict(Image.new('RGB', size), classes=self.orange_ids,
+                           conf=.15, imgsz=640, verbose=False)
+
     def __call__(self, image, reference, config, manual_confirmed=False):
         confidence_limit = getattr(config, 'yolo_confidence', None) or self.confidence
         candidates = []

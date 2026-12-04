@@ -1,6 +1,7 @@
 """Parámetros de captura de cada fruta; calibrar con la cinta y cámaras reales."""
 
 from dataclasses import dataclass
+import math
 
 
 VALID_ROTATIONS = (0, 90, 180, 270)
@@ -27,6 +28,15 @@ class CaptureConfig:
     rotation: int = 0
 
     def __post_init__(self) -> None:
+        values = (self.min_brightness, self.max_brightness, self.min_contrast, self.min_sharpness,
+                  self.max_clipped_fraction, self.min_occupancy, self.max_outside_occupancy)
+        if not all(math.isfinite(v) for v in values):
+            raise ValueError('Los umbrales deben ser finitos')
+        if (not 0 <= self.min_brightness < self.max_brightness <= 255
+                or min(self.min_contrast, self.min_sharpness) < 0
+                or not 0 <= self.max_clipped_fraction <= 1
+                or min(self.min_width,self.min_height,self.min_subject_width,self.min_subject_height) < 1):
+            raise ValueError('Umbrales o tamaños de captura fuera de rango')
         if self.yolo_confidence is not None and not 0 < self.yolo_confidence <= 1:
             raise ValueError('Confianza por cámara debe estar entre 0 y 1')
         if self.rotation not in VALID_ROTATIONS:

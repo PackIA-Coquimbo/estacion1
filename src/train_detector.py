@@ -15,10 +15,13 @@ def records(raw):
             yield path,record
 
 
-def review(raw):
+def review(raw, force=False):
     import cv2
     for path,record in records(raw):
-        if record.get('reviewed'): continue
+        if record.get('training_exclusion'):
+            print(f'Excluida por identidad/revisión pendiente: {path.name}')
+            continue
+        if record.get('reviewed') and not force: continue
         frame=cv2.imread(str(path.parent/record['image']))
         if frame is None: raise ValueError(f'No se pudo leer {record["image"]}')
         title='Etiquetar: ENTER/SPACE confirma cuadro; ESC termina seleccion'
@@ -49,7 +52,8 @@ def export_dataset(raw, destination):
     raw,destination=Path(raw),Path(destination)
     if destination.exists() and any(destination.iterdir()):
         raise ValueError('Usa una carpeta de dataset nueva para cada versión')
-    samples=[(p,r) for p,r in records(raw) if r.get('reviewed') and isinstance(r.get('boxes'),list)]
+    samples=[(p,r) for p,r in records(raw) if r.get('reviewed') and isinstance(r.get('boxes'),list)
+             and not r.get('training_exclusion')]
     groups=sorted({r['fruit_group'] for _,r in samples},
                   key=lambda g:hashlib.sha256(g.encode()).hexdigest())
     if len(groups)<3:
@@ -100,6 +104,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='command',required=True)
     label=sub.add_parser('label'); label.add_argument('--raw',type=Path,default=Path('dataset_naranjas/raw'))
+    label.add_argument('--review-all', action='store_true', help='Revisar también recuadros ya confirmados')
     export=sub.add_parser('export'); export.add_argument('--raw',type=Path,default=Path('dataset_naranjas/raw'))
     export.add_argument('--destination',type=Path,required=True)
     for command in ('train','evaluate'):
@@ -108,6 +113,11 @@ def main():
         task.add_argument('--device',default='cpu')
         if command=='train':
             task.add_argument('--epochs',type=int,default=60)
+            task.add_argument('--batch',type=int,default=2,help='Lote inicial conservador para CPU de 8 GB')
+            task.add_argument('--imgsz',type=int,default=640)
+            task.add_argument('--patience',type=int,default=15)
+            task.add_argument('--freeze',type=int,default=10)
+            task.add_argument('--workers',type=int,default=0)
             task.add_argument('--degrees',type=float,default=180.0,
                               help='Rotación aleatoria en grados (±degrees) para tolerar cámaras inclinadas')
             task.add_argument('--hsv-h',type=float,default=0.12,
@@ -116,7 +126,7 @@ def main():
             task.add_argument('--hsv-v',type=float,default=0.5)
             task.add_argument('--project',type=Path,default=Path('runs/naranjas'))
     args=parser.parse_args()
-    if args.command=='label': review(args.raw)
+    if args.command=='label': review(args.raw, force=args.review_all)
     elif args.command=='export': print(export_dataset(args.raw,args.destination))
     else:
         if not args.model.is_file() or not args.data.is_file():
@@ -124,10 +134,12 @@ def main():
         from ultralytics import YOLO
         model=YOLO(str(args.model))
         if args.command=='train':
-            model.train(data=str(args.data),epochs=args.epochs,imgsz=640,batch=8,
+            if min(args.batch,args.imgsz,args.epochs) < 1 or min(args.patience,args.freeze,args.workers)<0:
+                raise ValueError('Parámetros de entrenamiento fuera de rango')
+            model.train(data=str(args.data),epochs=args.epochs,imgsz=args.imgsz,batch=args.batch,
                         device=args.device,project=str(args.project.resolve()),name='detector',
-                        seed=42,workers=0,patience=30,
-                        optimizer='AdamW',lr0=0.0005,freeze=10,
+                        seed=42,workers=args.workers,patience=args.patience,
+                        optimizer='AdamW',lr0=0.0005,freeze=args.freeze,
                         mosaic=0.3,erasing=0.0,close_mosaic=15,
                         degrees=args.degrees,flipud=0.5,fliplr=0.5,
                         hsv_h=args.hsv_h,hsv_s=args.hsv_s,hsv_v=args.hsv_v,

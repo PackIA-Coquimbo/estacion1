@@ -126,11 +126,14 @@ def main(argv: list[str] | None = None) -> int:
                         help="Cantidad de cámaras USB a usar (por defecto 3)")
     parser.add_argument("--collect-training", action="store_true",
                         help="Iniciar en modo recolección de ejemplos para entrenamiento")
+    parser.add_argument('--timed-cycle', action='store_true', help='Ciclo de tres cámaras de cuatro segundos')
     parser.add_argument("--choose-cameras", action="store_true",
                         help="Elegir manualmente el orden de los índices aunque haya exactamente 3 cámaras")
     parser.add_argument("--preview", action="store_true",
                         help="Mostrar una vista rápida con el índice de cada cámara antes de seleccionar")
     args, extra_args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
+    if args.timed_cycle and (args.cameras != 3 or args.collect_training):
+        parser.error('El ciclo requiere --cameras 3 y no se combina con recolección')
 
     try:
         cameras = discover_cameras()
@@ -149,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
 
     lot = input("ID del lote (ej. Prueba_001) [Prueba_001]: ").strip() or "Prueba_001"
     collect_training = args.collect_training
-    auto_mode = "" if collect_training else input("¿Captura automática al pasar la fruta? (S/N) [S]: ").strip()
+    auto_mode = "" if collect_training or args.timed_cycle else input("¿Captura automática al pasar la fruta? (S/N) [S]: ").strip()
     command = [
         sys.executable, "-m", "src.paired_capture",
         "--lot", lot,
@@ -159,8 +162,10 @@ def main(argv: list[str] | None = None) -> int:
         command.extend(["--camera-2", str(selected[1])])
     if len(selected) >= 3:
         command.extend(["--camera-3", str(selected[2])])
-    if not collect_training and auto_mode.lower() != "n":
+    if not collect_training and not args.timed_cycle and auto_mode.lower() != "n":
         command.append("--auto")
+    if args.timed_cycle:
+        command.append('--timed-cycle')
     if collect_training:
         command.append("--collect-training")
     command.extend(extra_args)

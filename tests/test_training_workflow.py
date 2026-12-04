@@ -36,6 +36,10 @@ class TrainingTests(unittest.TestCase):
             # Unreviewed failed detections must not become negative training labels.
             (raw/'unknown.json').write_text(json.dumps({'image':'missing.png','fruit_group':'unknown',
                 'reviewed':False,'boxes':None}),encoding='utf-8')
+            # A reviewed exclusion must not read its image or contaminate a split.
+            (raw/'excluded.json').write_text(json.dumps({'image':'missing_excluded.png',
+                'fruit_group':'ambiguous_identity','reviewed':True,'boxes':[],
+                'training_exclusion':'identity_not_confirmed'}),encoding='utf-8')
             export_dataset(raw,root/'v1')
             provenance=json.loads((root/'v1/provenance.json').read_text(encoding='utf-8'))
             for fruit in {r['fruit_group'] for r in provenance}:

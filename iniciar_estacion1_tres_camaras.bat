@@ -4,6 +4,8 @@ cd /d "%~dp0"
 
 if exist ".venv\Scripts\python.exe" (
   set "PYTHON_EXE=.venv\Scripts\python.exe"
+) else if exist "..\.venv_revision\Scripts\python.exe" (
+  set "PYTHON_EXE=..\.venv_revision\Scripts\python.exe"
 ) else (
   where py >nul 2>nul
   if not errorlevel 1 (

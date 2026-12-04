@@ -1,0 +1,32 @@
+{
+  "mode": "simulation",
+  "physical_oranges_measured": 0,
+  "expected_fruits": 30,
+  "observed_fruits": 30,
+  "attempts": 30,
+  "lost_fruit_ids": [],
+  "unexpected_fruit_ids": [],
+  "first_cycle_complete_within_4s": 27,
+  "first_cycle_complete_within_4s_rate": 0.9,
+  "complete_after_retries": 27,
+  "duplicate_ready_fruit_ids": [],
+  "detection_rate_per_camera_first_cycle": {
+    "camara_0": 1.0,
+    "camara_1": 1.0,
+    "camara_2": 0.9
+  },
+  "rejected_or_missing_selected_views": 3,
+  "rejected_candidate_images": 0,
+  "rejection_reasons": {
+    "camara_2:camara_desconectada_simulada": 3
+  },
+  "mean_first_cycle_ms": 3100.0,
+  "max_first_cycle_ms": 3100.0,
+  "physical_target_validated": false,
+  "notice": "Synthetic cycle clocks and classifier: these rates are NOT physical detection or timing results.",
+  "confirmed_group_deliveries": 27,
+  "redeliveries_on_second_drain": 0,
+  "e2_classifications": 27,
+  "exercise_wall_seconds": 7.102,
+  "intentionally_missing_camera_every_tenth_cycle": true
+}
