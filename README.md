@@ -97,12 +97,43 @@ de entrega. Las imágenes aprovechables y los motivos se conservan en
 `evidencia_estacion1/ciclos/`. No se completa una naranja usando fotos de otra.
 La ráfaga tampoco proporciona 360° de cobertura si la fruta permanece inmóvil.
 
-## Fruta pasando por la cinta
+## Puesta en marcha en la cinta
 
-El montaje con una naranja a la vez y el montaje con fruta pasando por la pista
-tienen problemas distintos. El procedimiento de calibración, en orden, está en
-[la guía de cinta en movimiento](docs/cinta_en_movimiento.md). Nada de esto está
-medido todavía con la cinta en marcha.
+La cinta trae **una naranja a la vez**, se detiene **4 segundos** y pasa la
+siguiente. En esos 4 segundos la estación debe conseguir una vista válida de cada
+cámara y entregar la mejor de cada una a E2. El orden a seguir el día de la prueba
+está en [la guía de puesta en marcha](docs/puesta_en_marcha.md).
+
+Antes de nada, el ensayo completo: abre las tres cámaras, las mide y corre ciclos
+reales de 4 segundos con el modelo verdadero, sin publicar nada.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m src.preparar_estacion --camera 0 --camera-2 1 --camera-3 2 --ciclos 3 --informe logs/ensayo.json
+```
+
+Termina en **ESTACIÓN LISTA** o **NO LISTA**, con qué cambiar en cada caso.
+Distingue las causas que OpenCV confunde en un solo error: índice equivocado,
+ancho de banda USB insuficiente para tres flujos, flujo sin comprimir, fotogramas
+negros por falta de luz, o ciclo que no cabe en 4 segundos. Si las tres cámaras no
+entran a 1280×720, baja la resolución y lo avisa en vez de seguir con dos.
+
+Para el transporte por la LAN, antes de intentar una entrega real:
+
+```powershell
+.\.venv\Scripts\python.exe -B -m src.verificar_red --canal \\192.168.0.20\packia\canal --host 192.168.0.10:8000
+```
+
+La entrega a E2 usa una carpeta de canal con escritura atómica; sobre un recurso
+de red el reemplazo atómico no está garantizado, así que se comprueba con datos
+del tamaño real en vez de suponerlo.
+
+### Si la fruta pasara sin detenerse
+
+Hay soporte para ese montaje (seguimiento por fruta con predicción de velocidad y
+desenfoque de movimiento sintético), descrito en
+[la guía de cinta en movimiento](docs/cinta_en_movimiento.md). **No se usa en el
+montaje actual**, donde la naranja se detiene. Nada de eso está medido con la
+cinta real.
 
 | Problema | Síntoma | Opción |
 |---|---|---|
