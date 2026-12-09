@@ -16,9 +16,17 @@ class PositionResult:
     reason: str | None
     metrics: dict[str, float | int]
     subject_bounds: tuple[int, int, int, int] | None = None
+    # Todas las frutas de la zona, no solo la elegida: necesario para seguir cada
+    # naranja a lo largo de la cinta y no fotografiar dos veces la misma.
+    # Pares (caja, confianza), ordenados como los entregó el detector.
+    candidates: tuple[tuple[tuple[int, int, int, int], float], ...] = ()
 
     def as_dict(self) -> dict:
         return asdict(self)
+
+    @property
+    def candidate_boxes(self) -> tuple[tuple[int, int, int, int], ...]:
+        return tuple(box for box, _ in self.candidates)
 
 
 def evaluate_position(image: Image.Image, reference: Image.Image | None,

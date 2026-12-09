@@ -133,6 +133,7 @@ class YoloOrangeDetector:
             augmented = True
 
         detected = len(candidates)
+        found = tuple((box, round(confidence, 4)) for box, confidence in candidates)
         if not candidates or (detected > 1 and not multi_fruit):
             reason = ('confianza_yolo_baja' if best_confidence else 'fruta_ausente') \
                 if not candidates else 'varias_frutas_en_zona'
@@ -140,7 +141,8 @@ class YoloOrangeDetector:
                                   {'frutas_detectadas': detected,
                                    'mejor_confianza_yolo': round(best_confidence, 4),
                                    'umbral_yolo': confidence_limit, 'reintento_zona': retried,
-                                   'aumento_inferencia': augmented})
+                                   'aumento_inferencia': augmented},
+                                  candidates=found)
         if detected == 1:
             bounds, confidence = candidates[0]
         else:
@@ -160,4 +162,4 @@ class YoloOrangeDetector:
                                'umbral_yolo': confidence_limit, 'reintento_zona': retried,
                                'aumento_inferencia': augmented,
                                'ancho_fruta_px': x2 - x1, 'alto_fruta_px': y2 - y1},
-                              bounds)
+                              bounds, found)
