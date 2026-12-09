@@ -5,9 +5,11 @@ import os
 import cv2
 from PIL import Image
 
+from .camera_settings import CameraSettings, apply_settings
+
 
 class OpenCVCamera:
-    def __init__(self, index, width, height):
+    def __init__(self, index, width, height, settings: CameraSettings | None = None):
         backends = ([cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
                     if os.name == "nt" else [cv2.CAP_V4L2, cv2.CAP_ANY])
         for backend in backends:
@@ -18,11 +20,19 @@ class OpenCVCamera:
                 capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
                 capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
                 self.capture = capture
+                # Obturación, foco y balance fijos para fruta en movimiento.
+                self.settings_report = apply_settings(capture, settings)
+                self.drain_frames = settings.drain_frames if settings else 0
                 return
             capture.release()
         raise RuntimeError(f"No se pudo abrir la camara OpenCV {index}")
 
     def read(self):
+        # Descartar fotogramas en cola cuando el driver ignora CAP_PROP_BUFFERSIZE:
+        # sobre la cinta un fotograma viejo muestra la fruta en otra posición.
+        for _ in range(self.drain_frames):
+            if not self.capture.grab():
+                break
         return self.capture.read()
 
     def release(self):
@@ -33,7 +43,7 @@ class OpenCVCamera:
 
 
 class PiCamera2:
-    def __init__(self, index, width, height):
+    def __init__(self, index, width, height, settings: CameraSettings | None = None):
         if not isinstance(index, int):
             raise RuntimeError("Picamera2 requiere un indice de camara numerico")
         try:
@@ -47,9 +57,35 @@ class PiCamera2:
                 main={"size": (width, height), "format": "RGB888"})
             self.capture.configure(config)
             self.capture.start()
+            self.settings_report = self._apply_controls(settings)
         except Exception:
             self.capture.close()
             raise
+
+    def _apply_controls(self, settings):
+        """Picamera2 usa controles propios, no las propiedades de OpenCV."""
+        if settings is None:
+            return {}
+        controls = {}
+        if settings.exposure is not None:
+            # Picamera2 mide la exposición en microsegundos.
+            controls["ExposureTime"] = int(settings.exposure)
+        if settings.gain is not None:
+            controls["AnalogueGain"] = float(settings.gain)
+        if settings.auto_white_balance is not None:
+            controls["AwbEnable"] = bool(settings.auto_white_balance)
+        if settings.fps is not None:
+            frame_time = int(1_000_000 / settings.fps)
+            controls["FrameDurationLimits"] = (frame_time, frame_time)
+        if not controls:
+            return {}
+        try:
+            self.capture.set_controls(controls)
+            accepted = True
+        except Exception:
+            accepted = False
+        return {name: {"pedido": value, "aplicado": value if accepted else None,
+                       "aceptado": accepted} for name, value in controls.items()}
 
     def read(self):
         frame = self.capture.capture_array("main")
@@ -60,19 +96,19 @@ class PiCamera2:
         self.capture.close()
 
 
-def open_camera(backend, index, width, height):
+def open_camera(backend, index, width, height, settings: CameraSettings | None = None):
     if backend == "picamera2":
-        return PiCamera2(index, width, height)
+        return PiCamera2(index, width, height, settings)
     if backend == "opencv":
-        return OpenCVCamera(index, width, height)
+        return OpenCVCamera(index, width, height, settings)
     if backend == "auto":
         try:
-            return OpenCVCamera(index, width, height)
+            return OpenCVCamera(index, width, height, settings)
         except RuntimeError as opencv_error:
             if os.name == "nt":
                 raise
             try:
-                return PiCamera2(index, width, height)
+                return PiCamera2(index, width, height, settings)
             except RuntimeError as picamera_error:
                 raise RuntimeError(
                     f"OpenCV: {opencv_error}; Picamera2: {picamera_error}"

@@ -12,6 +12,7 @@ from PIL import Image, ImageOps
 
 from .burst import AutoBurst, BurstCollector
 from .camera import frame_to_image, open_camera
+from .camera_settings import CameraSettings, describe_report, unsupported
 from .client_e2 import publish, safe_id
 from .config import CaptureConfig, VALID_ROTATIONS
 from .detector import evaluate_position
@@ -326,6 +327,28 @@ def parse_args() -> argparse.Namespace:
                         help="Ancho solicitado a cada cámara (por defecto 1280)")
     parser.add_argument("--capture-height", type=int, default=720,
                         help="Alto solicitado a cada cámara (por defecto 720)")
+    parser.add_argument("--fps", type=float, default=None,
+                        help="FPS solicitados a la cámara (ej. 30). Súbelos si la fruta "
+                             "cruza la zona en pocos fotogramas")
+    parser.add_argument("--exposicion", type=float, default=None,
+                        help="Exposición manual. Windows: log2 de segundos (-7 ≈ 1/128 s). "
+                             "Linux V4L2: unidades de 100 µs (40 ≈ 1/250 s). Más corta = "
+                             "menos arrastre en fruta en movimiento; medir con la cinta andando")
+    parser.add_argument("--ganancia", type=float, default=None,
+                        help="Ganancia del sensor, para recuperar brillo tras acortar la exposición")
+    parser.add_argument("--sin-autofoco", action="store_true",
+                        help="Fijar el foco: evita que la cámara busque foco al entrar cada fruta")
+    parser.add_argument("--foco", type=float, default=None,
+                        help="Valor de foco fijo; usar junto a --sin-autofoco")
+    parser.add_argument("--sin-balance-auto", action="store_true",
+                        help="Fijar el balance de blancos: evita que el color de la fruta cambie entre tomas")
+    parser.add_argument("--balance-blancos", type=float, default=None,
+                        help="Temperatura de color fija en kelvin (ej. 4600)")
+    parser.add_argument("--buffer", type=int, default=1,
+                        help="Fotogramas en cola del driver. 1 evita analizar una posición ya pasada")
+    parser.add_argument("--descartar-fotogramas", type=int, default=0,
+                        help="Fotogramas a descartar antes de cada lectura, para drivers que "
+                             "ignoran el tamaño de buffer")
     parser.add_argument("--image", type=Path, help="Probar con una foto, sin cámara")
     parser.add_argument("--image-2", type=Path, help="Segunda foto de la misma fruta")
     parser.add_argument("--image-3", type=Path, help="Tercera foto de la misma fruta")
@@ -395,6 +418,21 @@ def _report(metadata: dict, photos: dict[str, Path], manifest: Path) -> None:
     }, ensure_ascii=False))
 
 
+def camera_settings_from_args(args: argparse.Namespace) -> CameraSettings:
+    """Ajustes de obturación, foco y buffer para fruta en movimiento."""
+    return CameraSettings(
+        fps=getattr(args, "fps", None),
+        exposure=getattr(args, "exposicion", None),
+        gain=getattr(args, "ganancia", None),
+        autofocus=False if getattr(args, "sin_autofoco", False) else None,
+        focus=getattr(args, "foco", None),
+        auto_white_balance=False if getattr(args, "sin_balance_auto", False) else None,
+        white_balance=getattr(args, "balance_blancos", None),
+        buffer_size=getattr(args, "buffer", 1),
+        drain_frames=getattr(args, "descartar_fotogramas", 0),
+    )
+
+
 def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
                 references: dict[str, Image.Image]) -> int:
     try:
@@ -415,12 +453,21 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
     position_detector = getattr(args, "position_detector", None)
     captures = {}
     try:
+        settings = camera_settings_from_args(args)
         for camera, index in indices.items():
-            captures[camera] = open_camera("opencv", index, args.capture_width, args.capture_height)
+            captures[camera] = open_camera("opencv", index, args.capture_width,
+                                           args.capture_height, settings)
             actual_width = round(captures[camera].get(cv2.CAP_PROP_FRAME_WIDTH))
             actual_height = round(captures[camera].get(cv2.CAP_PROP_FRAME_HEIGHT))
             print(f"{camera} (dispositivo {index}): captura {actual_width}×{actual_height} px; "
                   "JPG aceptado 480×640 px")
+            report = getattr(captures[camera], "settings_report", {})
+            if report:
+                print(f"{camera}: {describe_report(report)}")
+                rejected = unsupported(report)
+                if rejected:
+                    print(f"ADVERTENCIA {camera}: el driver no aceptó {', '.join(rejected)}; "
+                          "verifica el valor con la cinta en marcha antes de calibrar")
         cameras = tuple(indices)
         rotations = {camera: getattr(configs[camera], "rotation", 0) for camera in cameras}
         auto_rotate = bool(getattr(args, "auto_rotate", False))
