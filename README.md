@@ -97,6 +97,58 @@ de entrega. Las imágenes aprovechables y los motivos se conservan en
 `evidencia_estacion1/ciclos/`. No se completa una naranja usando fotos de otra.
 La ráfaga tampoco proporciona 360° de cobertura si la fruta permanece inmóvil.
 
+## Fruta pasando por la cinta
+
+El montaje con una naranja a la vez y el montaje con fruta pasando por la pista
+tienen problemas distintos. El procedimiento de calibración, en orden, está en
+[la guía de cinta en movimiento](docs/cinta_en_movimiento.md). Nada de esto está
+medido todavía con la cinta en marcha.
+
+| Problema | Síntoma | Opción |
+|---|---|---|
+| Varias naranjas en la zona | `varias_frutas_en_zona` y se descarta el fotograma | `--multi-fruta` |
+| Fruta arrastrada por el movimiento | `imagen_borrosa` o sin detección | `--exposicion` corta + luz |
+| Fotograma atrasado respecto a la fruta | La caja no coincide con la fruta visible | `--buffer 1` |
+| La cámara busca foco en cada fruta | Nitidez irregular sin causa | `--sin-autofoco --foco` |
+| Color de la fruta cambia entre tomas | Confianza irregular entre cámaras | `--sin-balance-auto` |
+| Umbral elegido a mano | Fruta perdida o falsos positivos | `train_detector evaluate --barrido` |
+
+Con `--multi-fruta` se fotografía la mejor candidata de la zona —fruta completa en
+el cuadro, luego cercanía al centro, luego confianza— en vez de rechazar el
+fotograma. Sin la opción, el flujo de una naranja a la vez no cambia.
+
+Los ajustes de cámara (exposición manual, ganancia, foco fijo, balance fijo, FPS y
+buffer de un fotograma) se piden por CLI y la estación informa al abrir **qué
+aceptó realmente el driver**: muchas cámaras USB ignoran estas propiedades en
+silencio. Las unidades de exposición dependen del driver (Windows log2 de
+segundos, Linux V4L2 unidades de 100 µs), así que hay que medirlas.
+
+### Medir la cinta con un video grabado
+
+Antes de ajustar parámetros en la máquina, graba un video de la pista con la cámara
+en su montaje definitivo. Así se prueban umbral, exposición y ROI muchas veces sin
+estar en la estación:
+
+```powershell
+.\.venv\Scripts\python.exe -B -m src.diagnostico_cinta --video logs/cinta_prueba.mp4 --guardar-vistas logs/diagnostico/vistas --informe logs/diagnostico/cinta.json
+```
+
+Reporta **fotogramas por fruta** —el número que condiciona todo lo demás—, tasa de
+detección, motivos de rechazo, frutas seguidas y vistas ambiguas, con avisos de qué
+revisar. Si el paso dura menos de unos 5 fotogramas, no hay configuración del
+detector que lo compense: hay que subir FPS, ampliar la zona o bajar la velocidad.
+
+Compara `frutas_seguidas` con el número de naranjas que realmente pusiste en la
+cinta: si cuenta más, duplica; si cuenta menos, pierde. **Ese conteo es la medición
+del propio sistema, no la verdad.**
+
+El seguimiento (`src/cinta.py`) sigue cada fruta con su velocidad estimada y cierra
+el evento cuando esa naranja sale de la zona. Resuelve los duplicados dentro de una
+cámara, **no** la asociación entre cámaras: cuando pasan dos naranjas juntas en el
+mismo fotograma no se sabe qué caja de las cámaras secundarias corresponde a cuál
+fruta, y esas vistas quedan marcadas en `vistas_ambiguas`. El ciclo `--timed-cycle`
+todavía no usa este seguimiento; se valida primero sobre video grabado.
+
 ## Enviar las imágenes a E2
 
 El envío corre en otro proceso y conserva los pendientes. El modo agrupado se
@@ -166,6 +218,41 @@ El [procedimiento de dataset y entrenamiento](entrenamiento/GUIA_DATASET.md)
 explica cantidades, revisión de recuadros, negativos, separación por naranja,
 entrenamiento en CPU y comparación de modelos. Los pesos existentes se conservan.
 No se ha entrenado un nuevo modelo durante esta revisión.
+
+### Para fruta distinta a la del dataset
+
+El modelo propio se entrenó con piezas artificiales y quietas. La fruta que va a
+pasar por la cinta es otra y va en movimiento, así que hay salto de dominio en
+color, textura y arrastre. Dos opciones para eso:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.train_detector export --destination dataset_naranjas/v2 --desenfoque-movimiento
+.\.venv\Scripts\python.exe -m src.train_detector train --data dataset_naranjas/v2/data.yaml --model models/yolov8n.pt --preset generalizar --horas 6
+```
+
+`--desenfoque-movimiento` agrega copias arrastradas con las mismas anotaciones
+**solo al conjunto de entrenamiento**: si tocara validación o prueba, la evaluación
+mediría imágenes alteradas por nosotros. `--preset generalizar` amplía tono,
+saturación, escala y perspectiva y suma mixup/cutmix, conservando `freeze=10` para
+no perder los rasgos generales de COCO y `batch=2` para esta CPU. Con 120 épocas en
+CPU tarda mucho: `--horas` acota el entrenamiento. `--preset base` reproduce el
+entrenamiento validado y es el valor por defecto.
+
+### Elegir el umbral midiendo
+
+El 0,55 es un valor elegido a mano. Los [resultados del 4 de diciembre](docs/estado_implementacion.md)
+muestran una vista con confianza 0,335–0,351 y **0/14** detecciones aceptadas
+frente a otra con 0,719–0,750 y 14/14. El barrido compara precisión, recall, F1 y
+**fotos sin detección** por umbral sobre el conjunto de prueba, con los negativos
+ya importados (fondo vacío, herramienta, mano):
+
+```powershell
+.\.venv\Scripts\python.exe -m src.train_detector evaluate --data dataset_naranjas/v2/data.yaml --model runs/naranjas/detector/weights/best.pt --barrido --min-recall 0.95 --informe logs/barrido_v2.json
+```
+
+`--min-recall` exige no perder fruta y entre los umbrales que lo cumplen toma el de
+mayor precisión, que es el criterio útil en cinta: una naranja no detectada no llega
+a E2. Falta la revisión humana de los recuadros antes de poder correrlo.
 
 ## Pruebas sin hardware
 
