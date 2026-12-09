@@ -10,6 +10,7 @@ from src.training_samples import save_samples
 from tools.importar_calibracion_dataset import import_samples
 from src.detector import PositionResult
 from src.image_quality import QualityResult
+from tests.ultralytics_stub import fake_ultralytics
 
 
 class TrainingTests(unittest.TestCase):
@@ -89,7 +90,7 @@ class TrainingTests(unittest.TestCase):
             model = root / "yolov8n.pt"
             data.write_text("names: {0: orange}\n", encoding="utf-8")
             model.write_bytes(b"weights")
-            with patch("ultralytics.YOLO", FakeYOLO), \
+            with fake_ultralytics(FakeYOLO), \
                  patch.object(sys, "argv", [
                      "train_detector", "train", "--data", str(data), "--model", str(model), "--epochs", "5"
                  ]):
