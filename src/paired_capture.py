@@ -281,6 +281,19 @@ def parse_args() -> argparse.Namespace:
                         help="Umbral independiente de cámara 1; no bajarlo sin validar")
     parser.add_argument("--yolo-confidence-3", type=float, default=None,
                         help="Umbral independiente de cámara 2; no bajarlo sin validar")
+    parser.add_argument("--multi-fruta", action="store_true",
+                        help="Cinta con varias naranjas en la zona: fotografía la mejor "
+                             "candidata en vez de rechazar el fotograma")
+    parser.add_argument("--aumento-inferencia", action="store_true",
+                        help="Reintento final con aumento en inferencia (TTA): más recall "
+                             "con naranjas distintas a las de entrenamiento, más lento")
+    parser.add_argument("--clases-fruta", action="store_true",
+                        help="Aceptar también clases COCO de fruta parecida (apple, lemon). "
+                             "Sube el recall con frutos atípicos y acepta manzanas: validar antes")
+    parser.add_argument("--nms-iou", type=float, default=None,
+                        help="IoU de NMS (ej. 0.45). Más bajo separa frutas que se tocan")
+    parser.add_argument("--min-edge-margin", type=int, default=5,
+                        help="Píxeles libres exigidos entre la fruta y el borde del fotograma")
     parser.add_argument("--min-sharpness-2", type=float, default=None)
     parser.add_argument("--min-sharpness-3", type=float, default=None)
     parser.add_argument("--min-contrast-2", type=float, default=None)
@@ -699,7 +712,12 @@ def main() -> int:
         args.position_detector = None
         if args.detector == "yolo" and not (args.collect_training and not args.image):
             from .yolo_detector import YoloOrangeDetector
-            args.position_detector = YoloOrangeDetector(args.yolo_model, args.yolo_confidence)
+            args.position_detector = YoloOrangeDetector(
+                args.yolo_model, args.yolo_confidence,
+                multi_fruit=getattr(args, 'multi_fruta', False),
+                test_time_augment=getattr(args, 'aumento_inferencia', False),
+                accept_fruit_classes=getattr(args, 'clases_fruta', False),
+                nms_iou=getattr(args, 'nms_iou', None))
         if args.image:
             count = 3 if args.image_3 else (2 if args.image_2 else 1)
         else:
@@ -740,6 +758,8 @@ def main() -> int:
                 min_contrast=base_contrast if cam_contrast is None else cam_contrast,
                 yolo_confidence=yolo_overrides.get(camera),
                 rotation=rotation,
+                multi_fruit=getattr(args, 'multi_fruta', False),
+                min_edge_margin_px=getattr(args, 'min_edge_margin', 5),
             )
             if path:
                 with Image.open(path) as opened:
