@@ -17,6 +17,7 @@ que medir, no valores recomendados.
 | El color de la fruta cambia entre tomas | Confianza irregular entre cámaras | `--sin-balance-auto --balance-blancos` |
 | Fruta entrando o saliendo del cuadro | `fruta_cortada_en_borde` | `--multi-fruta` elige la completa |
 | Umbral de confianza elegido a mano | Fruta perdida o falsos positivos | `evaluate --barrido` |
+| Una fruta contada varias veces | Más eventos que naranjas puestas en la cinta | seguimiento de `BeltSelector` |
 
 ## 2. Medir cuántos fotogramas dura el paso de una fruta
 
@@ -31,6 +32,20 @@ y multiplícalo por los FPS reales de la cámara:
 Si el paso dura menos de unos 5 fotogramas, no hay margen para elegir la mejor
 vista: sube los FPS, amplía la zona (`--roi`) o baja la velocidad de la cinta
 antes de seguir. Ninguna configuración del detector compensa no tener fotogramas.
+
+Más rápido que cronometrar: graba un video de la pista con la cámara en su montaje
+definitivo y mídelo. El diagnóstico lo calcula solo, y además te deja probar umbral,
+exposición y ROI muchas veces sin estar parado en la estación:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.diagnostico_cinta --video cinta_prueba.mp4 ^
+  --guardar-vistas runs/diagnostico/vistas --informe runs/diagnostico/cinta.json
+```
+
+Mira `fotogramas_por_fruta` y `frutas_seguidas`. Compara `frutas_seguidas` con el
+número de naranjas que realmente pusiste en la cinta: si el sistema cuenta más, está
+duplicando fruta; si cuenta menos, la está perdiendo. Ese conteo es la medición del
+propio sistema, no la verdad.
 
 ## 3. Fijar la exposición
 
@@ -113,10 +128,13 @@ YOLO falla y fotogramas sin fruta como negativos.
 
 ## 7. Qué queda sin resolver
 
-* Asociación entre cámaras cuando dos frutas se tocan o se tapan entre sí. Con
-  `--multi-fruta` se fotografía la mejor candidata del fotograma, no se siguen
-  frutas individuales a lo largo de la cinta: aún puede haber una fruta
-  fotografiada dos veces y otra ninguna.
+* Asociación entre cámaras. El seguimiento de `BeltSelector` ocurre en la cámara
+  principal y resuelve los duplicados ahí, pero cuando pasan dos naranjas juntas en
+  el mismo fotograma no se sabe qué caja de las cámaras secundarias corresponde a
+  cuál fruta: esas vistas quedan marcadas en `vistas_ambiguas`.
+* El flujo en vivo de `paired_capture` sigue usando el modo de ráfaga anterior.
+  `BeltSelector` se valida primero con `src.diagnostico_cinta` sobre video grabado;
+  cambiar la captura en vivo sin esa medición es ir a ciegas.
 * Conteo de pérdidas y duplicados a distintas velocidades de cinta.
 * Medición en Raspberry Pi (FPS, latencia, RAM, temperatura).
 * El contrato con E2 sigue siendo de una imagen por turno y no combina las
