@@ -28,6 +28,10 @@ from .image_quality import quality_for_position
 from .paired_capture import camera_settings_from_args
 
 
+class _CamerasOnly(Exception):
+    """Corte limpio tras revisar las cámaras, para liberar siempre las abiertas."""
+
+
 def measure_reads(capture, samples, clock=time.monotonic):
     """Latencia de lectura por cámara: cuánto tarda en entregar un fotograma."""
     latencies, failures = [], 0
@@ -102,12 +106,17 @@ def run_cycle(captures, detector, configs, settings, clock=time.monotonic,
     }
 
 
-def verdict(bringup_ok, cycles, expected_cameras):
+def verdict(bringup_ok, cycles, expected_cameras, cycles_requested=True):
     """Veredicto y arreglos concretos. Conservador: ante la duda, no-go."""
     notes = []
     ready = bringup_ok
     if not bringup_ok:
         notes.append('No se abrieron todas las cámaras: eso se resuelve antes que nada.')
+    if not cycles_requested:
+        # Revisión solo de cámaras: no se afirma nada sobre el ciclo de 4 s.
+        notes.append('Solo se revisaron las cámaras. Falta el ensayo del ciclo de 4 s '
+                     'con fruta: vuelve a correr con --ciclos 3.')
+        return ready, notes
     if not cycles:
         return False, notes + ['No se completó ningún ciclo de ensayo.']
 
@@ -168,7 +177,8 @@ def main():
     parser.add_argument('--capture-width', type=int, default=1280)
     parser.add_argument('--capture-height', type=int, default=720)
     parser.add_argument('--ciclos', type=int, default=3,
-                        help='Ciclos de ensayo; pon una naranja distinta en cada uno')
+                        help='Ciclos de ensayo; pon una naranja distinta en cada uno. '
+                             'Con 0 solo revisa las cámaras, sin necesitar fruta')
     parser.add_argument('--lecturas', type=int, default=20,
                         help='Lecturas por cámara para medir latencia')
     parser.add_argument('--yolo-model', type=Path, default=None)
@@ -206,6 +216,7 @@ def main():
     report = {'resolucion': list(resolution), 'resolucion_pedida': list(requested),
               'camaras': {name: status.diagnosis() for name, status in statuses.items()},
               'lecturas': {}, 'ciclos': []}
+    cameras_only = False
     try:
         if not captures:
             print('\nNo hay ninguna cámara utilizable: no hay nada que ensayar.')
@@ -215,6 +226,12 @@ def main():
             measured = measure_reads(capture, args.lecturas)
             report['lecturas'][name] = measured
             print(f'  {name}: {json.dumps(measured, ensure_ascii=False)}')
+
+        if args.ciclos < 0:
+            raise SystemExit('--ciclos no puede ser negativo')
+        if args.ciclos == 0:
+            print('\nSolo revisión de cámaras (--ciclos 0): no se carga el modelo.')
+            raise _CamerasOnly()
 
         model_path = args.yolo_model
         if model_path is None:
@@ -248,6 +265,8 @@ def main():
                   f"candidatas {result['candidatas']}")
             if result['rechazos']:
                 print(f"      rechazos: {json.dumps(result['rechazos'], ensure_ascii=False)}")
+    except _CamerasOnly:
+        cameras_only = True
     finally:
         for capture in captures.values():
             for method in ('release', 'close'):
@@ -259,7 +278,8 @@ def main():
                         pass
                     break
 
-    ready, notes = verdict(bringup_ok, report['ciclos'], len(indices))
+    ready, notes = verdict(bringup_ok, report['ciclos'], len(indices),
+                           cycles_requested=not cameras_only)
     report['listo'] = ready
     report['observaciones'] = notes
     print('\n' + ('ESTACIÓN LISTA' if ready else 'ESTACIÓN NO LISTA'))

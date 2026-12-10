@@ -173,3 +173,17 @@ class VerdictTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CamerasOnlyTests(unittest.TestCase):
+    """Revisión sin fruta: no puede afirmar que la estación esté lista."""
+
+    def test_cameras_only_does_not_claim_the_cycle_works(self):
+        ready, notes = verdict(True, [], 3, cycles_requested=False)
+        self.assertTrue(ready)
+        self.assertTrue(any('--ciclos 3' in note for note in notes))
+
+    def test_cameras_only_still_fails_when_a_camera_is_missing(self):
+        ready, notes = verdict(False, [], 3, cycles_requested=False)
+        self.assertFalse(ready)
+        self.assertTrue(any('cámaras' in note for note in notes))
