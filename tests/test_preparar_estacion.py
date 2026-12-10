@@ -187,3 +187,35 @@ class CamerasOnlyTests(unittest.TestCase):
         ready, notes = verdict(False, [], 3, cycles_requested=False)
         self.assertFalse(ready)
         self.assertTrue(any('cámaras' in note for note in notes))
+
+
+class SampleTests(unittest.TestCase):
+    """Identificar los índices mirando lo que ve cada cámara."""
+
+    def test_one_photo_per_camera_named_by_index(self):
+        import tempfile
+        from pathlib import Path
+        from src.preparar_estacion import save_samples
+
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / 'muestras'
+            saved = save_samples({'camara_0': FakeCapture(), 'camara_1': FakeCapture()},
+                                 {'camara_0': 1, 'camara_1': 2}, folder)
+        self.assertEqual(len(saved), 2)
+        self.assertEqual(sorted(path.name for path in saved),
+                         ['camara_0_indice1.jpg', 'camara_1_indice2.jpg'])
+
+    def test_a_camera_without_frames_is_skipped_not_fatal(self):
+        import tempfile
+        from pathlib import Path
+        from src.preparar_estacion import save_samples
+
+        class Dead:
+            def read(self):
+                return False, None
+
+        with tempfile.TemporaryDirectory() as temporary:
+            saved = save_samples({'camara_0': FakeCapture(), 'camara_2': Dead()},
+                                 {'camara_0': 1, 'camara_2': 3},
+                                 Path(temporary) / 'muestras')
+        self.assertEqual([path.name for path in saved], ['camara_0_indice1.jpg'])

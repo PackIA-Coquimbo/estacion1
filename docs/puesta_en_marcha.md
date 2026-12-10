@@ -11,13 +11,26 @@ de cada una de las tres cámaras y entregar la mejor de cada una.
 
 ## 1. Identificar los índices de las cámaras
 
+Los índices de Windows cambian al reconectar, y **la webcam integrada del notebook
+ocupa uno**, normalmente el `0`. Así que las tres cámaras de la pista suelen ser
+`1`, `2` y `3`, no `0`, `1` y `2`.
+
 ```powershell
-.\.venv\Scripts\python.exe -B -m src.probe_cameras 0 1 2 3
+..\.venv_revision\Scripts\python.exe -B -m src.probe_cameras 0 1 2 3
 ```
 
-Los índices de Windows cambian al reconectar. Anota cuál es cuál **antes** de
-seguir; si los confundes, las vistas quedan etiquetadas con la cámara equivocada
-y E2 recibe datos cruzados sin que nada falle visiblemente.
+Eso lista índices y resolución, pero no dice cuál es cuál. Para eso, el ensayo
+guarda una foto de cada cámara en `logs/muestras`:
+
+```powershell
+..\.venv_revision\Scripts\python.exe -B -m src.preparar_estacion --camera 1 --camera-2 2 --camera-3 3 --ciclos 0
+```
+
+Abre las fotos: la que vea la sala en vez de la pista es la del notebook, y ese
+índice no va en la estación. Anota qué índice corresponde a qué posición física
+(izquierda, centro, derecha) **antes** de seguir: si los confundes, las vistas
+quedan etiquetadas con la cámara equivocada y E2 recibe datos cruzados sin que
+nada falle visiblemente.
 
 ## 2. Ensayo completo de la estación
 

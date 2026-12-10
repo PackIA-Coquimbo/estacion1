@@ -28,6 +28,34 @@ from .image_quality import quality_for_position
 from .paired_capture import camera_settings_from_args
 
 
+def save_samples(captures, indices, folder) -> list:
+    """Una foto por cámara, nombrada por índice, para identificarlas mirando.
+
+    Con la webcam integrada del notebook presente, el índice 0 no es
+    necesariamente una de las cámaras de la pista. Comparar resoluciones no
+    basta: lo que distingue a cada una es lo que está viendo.
+    """
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    saved = []
+    for name, capture in captures.items():
+        frame = None
+        for _ in range(5):
+            try:
+                ok, frame = capture.read()
+            except Exception:
+                ok, frame = False, None
+            if ok and frame is not None:
+                break
+            frame = None
+        if frame is None:
+            continue
+        path = folder / f'{name}_indice{indices[name]}.jpg'
+        frame_to_image(frame).save(path, quality=90)
+        saved.append(path)
+    return saved
+
+
 class _CamerasOnly(Exception):
     """Corte limpio tras revisar las cámaras, para liberar siempre las abiertas."""
 
@@ -201,6 +229,9 @@ def main():
     parser.add_argument('--fps', type=float, default=None)
     parser.add_argument('--buffer', type=int, default=1)
     parser.add_argument('--descartar-fotogramas', type=int, default=0)
+    parser.add_argument('--muestras', type=Path, default=Path('logs/muestras'),
+                        help='Carpeta donde dejar una foto por cámara, para identificar '
+                             'cuál índice es cuál. Vacío para no guardarlas')
     parser.add_argument('--informe', type=Path, default=None)
     args = parser.parse_args()
 
@@ -226,6 +257,16 @@ def main():
             measured = measure_reads(capture, args.lecturas)
             report['lecturas'][name] = measured
             print(f'  {name}: {json.dumps(measured, ensure_ascii=False)}')
+
+        if args.muestras:
+            saved = save_samples(captures, indices, args.muestras)
+            if saved:
+                print('\nUna foto de cada cámara, para identificar los índices:')
+                for path in saved:
+                    print(f'  {path}')
+                print('  Ábrelas: la que vea la sala en vez de la pista es la del '
+                      'notebook, y ese índice no va en la estación.')
+                report['muestras'] = [str(path) for path in saved]
 
         if args.ciclos < 0:
             raise SystemExit('--ciclos no puede ser negativo')
