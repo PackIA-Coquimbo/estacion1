@@ -1,6 +1,7 @@
 """Parámetros de captura de cada fruta; calibrar con la cinta y cámaras reales."""
 
 from dataclasses import dataclass
+import math
 
 
 VALID_ROTATIONS = (0, 90, 180, 270)
@@ -25,10 +26,26 @@ class CaptureConfig:
     min_subject_height: int = 100
     yolo_confidence: float | None = None
     rotation: int = 0
+    # En cinta pasan varias frutas a la vez. Con multi_fruit se fotografía la
+    # mejor candidata de la zona; sin él se rechaza el fotograma completo.
+    multi_fruit: bool = False
+    # Píxeles libres exigidos entre la fruta y el borde del fotograma.
+    min_edge_margin_px: int = 5
 
     def __post_init__(self) -> None:
+        values = (self.min_brightness, self.max_brightness, self.min_contrast, self.min_sharpness,
+                  self.max_clipped_fraction, self.min_occupancy, self.max_outside_occupancy)
+        if not all(math.isfinite(v) for v in values):
+            raise ValueError('Los umbrales deben ser finitos')
+        if (not 0 <= self.min_brightness < self.max_brightness <= 255
+                or min(self.min_contrast, self.min_sharpness) < 0
+                or not 0 <= self.max_clipped_fraction <= 1
+                or min(self.min_width,self.min_height,self.min_subject_width,self.min_subject_height) < 1):
+            raise ValueError('Umbrales o tamaños de captura fuera de rango')
         if self.yolo_confidence is not None and not 0 < self.yolo_confidence <= 1:
             raise ValueError('Confianza por cámara debe estar entre 0 y 1')
+        if self.min_edge_margin_px < 1:
+            raise ValueError('El margen al borde debe ser de al menos 1 píxel')
         if self.rotation not in VALID_ROTATIONS:
             raise ValueError("La rotación debe ser 0, 90, 180 o 270 grados")
         for name, roi in (("ROI", self.roi), ("Guía", self.guide_roi)):

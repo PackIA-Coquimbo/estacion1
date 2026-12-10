@@ -73,8 +73,10 @@ class BurstTests(unittest.TestCase):
             with redirect_stdout(StringIO()):
                 accepted=process_burst(collector.pairs,'L1','F1',self.configs,
                     root/'out',root/'bad',self.references)
-            self.assertEqual(accepted,2)
-            records=[json.loads(p.read_text(encoding='utf-8')) for p in (root/'out').rglob('*.json')]
+            self.assertEqual(accepted,0)
+            self.assertFalse(list((root/'out').rglob('*.json')))
+            records=[json.loads(p.read_text(encoding='utf-8')) for p in (root/'bad').rglob('*.json')]
+            self.assertTrue(all(r['estado_captura']=='incompleta' for r in records))
             self.assertEqual({r['id_fruta'] for r in records},{'F1'})
             self.assertTrue(all(r['vistas_incompletas'] for r in records))
             self.assertTrue(all(len(r['vistas'])==1 for r in records))
@@ -321,11 +323,11 @@ class BurstTests(unittest.TestCase):
             payload = json.loads(next((root / "out").rglob("*.json")).read_text(encoding="utf-8"))
             self.assertEqual([v["resolucion_origen_px"] for v in payload["vistas"]], [[720, 1280]] * 3)
 
-    def test_default_burst_keep_is_three_and_keeps_nine_across_three_cameras(self):
+    def test_default_burst_keep_is_one_and_explicit_top_three_is_still_available(self):
         import sys
 
         with patch.object(sys, "argv", ["paired_capture", "--lot", "L1"]):
-            self.assertEqual(parse_args().burst_keep, 3)
+            self.assertEqual(parse_args().burst_keep, 1)
 
         three_cameras = ("camara_0", "camara_1", "camara_2")
         collector = BurstCollector(three_cameras, max_pairs=5, interval_seconds=0.05,

@@ -1,57 +1,19 @@
 """Serial delivery to estacion2 station_listener (one JPEG, trigger, ACK)."""
 import argparse
-import ctypes
 import hashlib
 import json
-import os
 from pathlib import Path
 import time
 from .client_e2 import _atomic_bytes
+from .channel_lock import ChannelLock
+from .cycle_output import load_ready
+from .delivery_state import reserve_delivery
 
 
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    if os.name == "nt":
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not handle:
-            return ctypes.GetLastError() == 5  # ACCESS_DENIED implies process exists.
-        try:
-            exit_code = ctypes.c_ulong()
-            if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
-                return exit_code.value == 259  # STILL_ACTIVE
-            return True
-        finally:
-            ctypes.windll.kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
 
 
-def _acquire_lock(lock: Path) -> None:
-    for _ in range(2):
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            try:
-                os.write(fd, str(os.getpid()).encode("ascii"))
-            finally:
-                os.close(fd)
-            return
-        except FileExistsError:
-            try:
-                raw = lock.read_text(encoding="ascii").strip()
-            except OSError:
-                raise
-            if raw.isdecimal() and not _pid_alive(int(raw)):
-                lock.unlink(missing_ok=True)
-                continue
-            raise
-    raise FileExistsError(lock)
+def _acquire_lock(lock: Path) -> ChannelLock:
+    return ChannelLock(lock)
 
 
 def drain(outbox: Path, channel: Path, timeout: float = 10.0) -> int:
@@ -60,7 +22,7 @@ def drain(outbox: Path, channel: Path, timeout: float = 10.0) -> int:
     receipts = outbox / '.e2_receipts'
     receipts.mkdir(parents=True, exist_ok=True)
     lock = channel / 'estacion1_sender.lock'
-    _acquire_lock(lock)
+    owner = _acquire_lock(lock)
     pending = channel / 'estacion1_pending.json'
     trigger, ack = channel/'estacion_trigger.flag', channel/'estacion_ack.flag'
     result_path = channel/'estacion2_result.json'
@@ -72,9 +34,18 @@ def drain(outbox: Path, channel: Path, timeout: float = 10.0) -> int:
             metadata = json.loads(manifest.read_text(encoding='utf-8'))
             if metadata.get('estado_captura') != 'aceptada':
                 continue
+            if metadata.get('vistas_incompletas'):
+                continue
+            if metadata.get('version_interfaz') == 3:
+                try:
+                    metadata = load_ready(manifest)
+                except (OSError, ValueError, KeyError):
+                    continue
             if not metadata.get('vistas') or any(v.get('metodo_posicion') != 'yolo'
                                                  for v in metadata['vistas']):
                 continue  # Never send old captures accepted using scene/background checks.
+            if metadata.get('version_interfaz') == 3:
+                reserve_delivery(outbox, metadata, 'legacy')
             for view in metadata['vistas']:
                 key = metadata['id_captura'] + '_' + view['camara']
                 receipt = receipts / (key + '.json')
@@ -98,6 +69,10 @@ def drain(outbox: Path, channel: Path, timeout: float = 10.0) -> int:
                     ack.unlink(missing_ok=True)
                     result_path.unlink(missing_ok=True)
                     _atomic_bytes(channel/'estacion_frame.jpg', data)
+                    _atomic_bytes(channel/'estacion_manifest.json', json.dumps(
+                        {'id_lote': metadata['id_lote'], 'id_fruta': metadata['id_fruta'],
+                         'capture_id': metadata['id_captura'], 'camera_id': view['camara']}
+                        ).encode('utf-8'))
                     _atomic_bytes(pending, json.dumps(identity).encode('utf-8'))
                     _atomic_bytes(trigger, str(time.time()).encode('ascii'))
                 deadline = time.monotonic() + timeout
@@ -108,13 +83,16 @@ def drain(outbox: Path, channel: Path, timeout: float = 10.0) -> int:
                 result = json.loads(result_path.read_text(encoding='utf-8'))
                 if result.get('station_id') != 2 or 'predicted_class' not in result:
                     raise ValueError('Respuesta inesperada de estación 2')
+                if (result.get('id_lote') != metadata['id_lote']
+                        or result.get('id_fruta') != metadata['id_fruta']):
+                    raise ValueError('La respuesta de E2 no corresponde al lote/fruta pendiente')
                 _atomic_bytes(receipt, json.dumps({**identity, 'resultado_e2': result},
                                                 ensure_ascii=False, indent=2).encode('utf-8'))
                 pending.unlink()
                 count += 1
         return count
     finally:
-        lock.unlink(missing_ok=True)
+        owner.close()
 
 
 def main():
@@ -123,8 +101,30 @@ def main():
     parser.add_argument('--channel', type=Path, required=True,
                         help='Misma carpeta que --shm-dir del listener E2, en el mismo equipo')
     parser.add_argument('--timeout', type=float, default=10)
+    parser.add_argument('--protocol', choices=('legacy', 'grouped'), default='legacy')
+    parser.add_argument('--watch', action='store_true', help='Servicio de envío independiente; Ctrl+C termina')
     args = parser.parse_args()
-    print(f'Vistas confirmadas por E2: {drain(args.outbox, args.channel, args.timeout)}')
+    if args.timeout <= 0:
+        parser.error('--timeout debe ser positivo')
+    sender = drain
+    if args.protocol == 'grouped':
+        from .grouped_e2 import drain_grouped
+        sender = drain_grouped
+    try:
+        while True:
+            try:
+                count = sender(args.outbox, args.channel, args.timeout)
+                if count:
+                    print(f'Entregas confirmadas por E2 ({args.protocol}): {count}', flush=True)
+            except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+                if not args.watch:
+                    raise
+                print(f'Pendiente de entrega: {exc}', flush=True)
+            if not args.watch:
+                break
+            time.sleep(.5)
+    except KeyboardInterrupt:
+        print('Emisor detenido; pendientes conservados')
 
 
 if __name__ == '__main__':

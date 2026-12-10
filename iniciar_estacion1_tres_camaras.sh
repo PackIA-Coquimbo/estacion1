@@ -68,7 +68,14 @@ printf 'Cámara USB 1: %s\nCámara USB 2: %s\nCámara USB 3: %s\n' \
     "${labels[${selected[0]}]}" "${labels[${selected[1]}]}" "${labels[${selected[2]}]}"
 read -r -p "ID del lote (ej. Prueba_001) [Prueba_001]: " lot
 lot="${lot:-Prueba_001}"
-read -r -p "¿Captura automática al pasar la fruta? (S/N) [S]: " auto_mode
+timed=false
+for option in "$@"; do
+    [[ "$option" == "--timed-cycle" ]] && timed=true
+done
+auto_mode=N
+if [[ "$timed" == false ]]; then
+    read -r -p "¿Captura automática al pasar la fruta? (S/N) [S]: " auto_mode
+fi
 
 args=( -m src.paired_capture --lot "$lot"
        --camera "${devices[${selected[0]}]}"
@@ -78,4 +85,4 @@ if [[ ! "$auto_mode" =~ ^[nN]$ ]]; then
     args+=(--auto)
 fi
 
-exec "$python" "${args[@]}"
+exec "$python" "${args[@]}" "$@"

@@ -1,6 +1,7 @@
 """Collect synchronized, useful views of one fruit from all cameras."""
 
 from dataclasses import dataclass
+import math
 import numpy as np
 from PIL import Image, ImageFilter
 
@@ -19,20 +20,27 @@ class BurstSample:
 
 
 def quality_score(quality: QualityResult, position: PositionResult) -> float:
-    """Rank higher sharpness, YOLO confidence, contrast, and optimal brightness."""
+    """Bounded 0–100 ranking, after absolute image/position gates.
+
+    Saturating focus and contrast prevent either unbounded metric from dominating.
+    These initial weights still need calibration on the physical mounting.
+    """
+    if not quality.accepted or not position.correct:
+        return float('-inf')
     metrics = quality.metrics
     sharpness = float(metrics.get("nitidez_laplaciano", 0.0))
     contrast = float(metrics.get("contraste", 0.0))
     brightness = float(metrics.get("brillo", 130.0))
     clipped = float(metrics.get("fraccion_saturada", 0.0))
     confidence = float(position.metrics.get("confianza_yolo", 0.0))
-    return (
-        sharpness
-        + 2.0 * contrast
-        + 80.0 * confidence
-        - 0.5 * abs(brightness - 130.0)
-        - 200.0 * clipped
-    )
+    if not all(math.isfinite(v) for v in (sharpness, contrast, brightness, clipped, confidence)):
+        return float('-inf')
+    focus = max(0., sharpness) / (max(0., sharpness) + 200.)
+    texture = max(0., contrast) / (max(0., contrast) + 25.)
+    exposure = max(0., 1. - abs(brightness - 130.) / 130.)
+    highlights = max(0., 1. - max(0., clipped) / .25)
+    return 100. * (.45 * focus + .20 * texture + .15 * min(1., max(0., confidence))
+                   + .10 * exposure + .10 * highlights)
 
 
 class BurstCollector:
@@ -149,14 +157,11 @@ class BurstCollector:
             kept: list[BurstSample] = []
             for sample in samples:
                 sharpness = float(sample.quality.metrics.get("nitidez_laplaciano", 0.0))
-                if not kept:
-                    kept.append(sample)
-                    continue
-                if len(kept) >= effective_keep:
-                    reason = "fuera_de_top_calidad"
-                elif (min_sharpness_ratio > 0 and best_sharpness > 0
+                if (min_sharpness_ratio > 0 and best_sharpness > 0
                       and sharpness < best_sharpness * min_sharpness_ratio):
                     reason = "nitidez_inferior_al_umbral_relativo"
+                elif len(kept) >= effective_keep:
+                    reason = "fuera_de_top_calidad"
                 else:
                     kept.append(sample)
                     continue

@@ -7,11 +7,35 @@ from unittest.mock import patch
 from PIL import Image
 from src.train_detector import export_dataset, main as train_main
 from src.training_samples import save_samples
+from tools.importar_calibracion_dataset import import_samples
 from src.detector import PositionResult
 from src.image_quality import QualityResult
+from tests.ultralytics_stub import fake_ultralytics
 
 
 class TrainingTests(unittest.TestCase):
+    def test_calibration_import_refuses_relabeling_another_physical_fruit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); source=root/'source'; source.mkdir()
+            (source/'report.json').write_text(json.dumps({'scene':'orange',
+                'lot_id':'L1','fruit_id':'M01','cameras':[]}),encoding='utf-8')
+            with self.assertRaises(ValueError):
+                import_samples(source,root/'raw','L1','M02','orange')
+
+    def test_negative_only_group_does_not_replace_a_positive_test_fruit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); raw=root/'raw'; raw.mkdir()
+            for fruit in ('A','B','C','EMPTY'):
+                Image.new('RGB',(640,480)).save(raw/(fruit+'.png'))
+                (raw/(fruit+'.json')).write_text(json.dumps({'image':fruit+'.png',
+                    'fruit_group':fruit,'camera':'camara_0','reviewed':True,
+                    'boxes':[] if fruit=='EMPTY' else [[200,100,400,300]]}),encoding='utf-8')
+            export_dataset(raw,root/'v1')
+            provenance=json.loads((root/'v1/provenance.json').read_text(encoding='utf-8'))
+            self.assertEqual({r['split'] for r in provenance if r['fruit_group']!='EMPTY'},
+                             {'train','val','test'})
+            self.assertEqual(len(provenance),4)
+
     def test_capture_requires_human_review(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
@@ -36,6 +60,10 @@ class TrainingTests(unittest.TestCase):
             # Unreviewed failed detections must not become negative training labels.
             (raw/'unknown.json').write_text(json.dumps({'image':'missing.png','fruit_group':'unknown',
                 'reviewed':False,'boxes':None}),encoding='utf-8')
+            # A reviewed exclusion must not read its image or contaminate a split.
+            (raw/'excluded.json').write_text(json.dumps({'image':'missing_excluded.png',
+                'fruit_group':'ambiguous_identity','reviewed':True,'boxes':[],
+                'training_exclusion':'identity_not_confirmed'}),encoding='utf-8')
             export_dataset(raw,root/'v1')
             provenance=json.loads((root/'v1/provenance.json').read_text(encoding='utf-8'))
             for fruit in {r['fruit_group'] for r in provenance}:
@@ -62,7 +90,7 @@ class TrainingTests(unittest.TestCase):
             model = root / "yolov8n.pt"
             data.write_text("names: {0: orange}\n", encoding="utf-8")
             model.write_bytes(b"weights")
-            with patch("ultralytics.YOLO", FakeYOLO), \
+            with fake_ultralytics(FakeYOLO), \
                  patch.object(sys, "argv", [
                      "train_detector", "train", "--data", str(data), "--model", str(model), "--epochs", "5"
                  ]):

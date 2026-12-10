@@ -6,20 +6,16 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+import runpy
 from src.send_e2 import drain
 from src.client_e2 import publish
 from PIL import Image
 
-tree = ast.parse((Path(__file__).parent / 'fixtures' / 'e2_station_listener_reference.py').read_text(encoding='utf-8'))
-# Only isolate the two actual upstream protocol classes; no model dependencies.
-nodes = [n for n in tree.body if isinstance(n,ast.ClassDef) and n.name in ('StationCommunicator','StationListener')]
-namespace = {}
-exec('from pathlib import Path\nfrom typing import *\nimport time,json,os,cv2,numpy as np\nHAS_OPENCV=True\nQualityPredictor=object',namespace)
-exec(compile(ast.Module(body=nodes,type_ignores=[]),'upstream_e2','exec'),namespace)
+namespace = runpy.run_path(str(Path(__file__).parent/'fixtures/e2_current_reference.py'))
 class Predictor:
     def predict_cv2(self, frame):
         assert frame.shape == (640,480,3)
-        return {'predicted_class':'buen_estado','confidence_percent':80,
+        return {'predicted_class':'buen_estado','confidence':.8,'confidence_percent':80,
                 'probabilities':{'buen_estado':0.8,'mal_estado':0.1,'marginalmente_buena':0.1},
                 'latency_preprocess_ms':1,'latency_inference_ms':1},None
 

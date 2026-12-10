@@ -12,6 +12,7 @@ from PIL import Image, ImageOps
 
 from .burst import AutoBurst, BurstCollector
 from .camera import frame_to_image, open_camera
+from .camera_settings import CameraSettings, describe_report, unsupported
 from .client_e2 import publish, safe_id
 from .config import CaptureConfig, VALID_ROTATIONS
 from .detector import evaluate_position
@@ -145,6 +146,8 @@ def process_capture(images: dict[str, Image.Image], lot_id: str, fruit_id: str,
             "motivos": reasons,
         })
 
+    incomplete = bool(expected_cameras and set(images) != set(expected_cameras))
+    accepted &= not incomplete
     now = datetime.now(timezone.utc)
     metadata = {
         "version_interfaz": 2,
@@ -154,10 +157,10 @@ def process_capture(images: dict[str, Image.Image], lot_id: str, fruit_id: str,
         "id_fruta": fruit_id,
         "id_captura": f"captura_{now.strftime('%Y%m%dT%H%M%S%fZ')}_{uuid4().hex[:8]}",
         "timestamp": now.isoformat().replace("+00:00", "Z"),
-        "estado_captura": "aceptada" if accepted else ("revision_manual" if needs_review else "repetir_captura"),
+        "estado_captura": "aceptada" if accepted else ("incompleta" if incomplete else ("revision_manual" if needs_review else "repetir_captura")),
         "vistas": views,
         "camaras_esperadas": list(expected_cameras or images.keys()),
-        "vistas_incompletas": bool(expected_cameras and set(images)!=set(expected_cameras)),
+        "vistas_incompletas": incomplete,
         "motivos": all_reasons,
     }
     if burst_id is not None:
@@ -279,6 +282,19 @@ def parse_args() -> argparse.Namespace:
                         help="Umbral independiente de cámara 1; no bajarlo sin validar")
     parser.add_argument("--yolo-confidence-3", type=float, default=None,
                         help="Umbral independiente de cámara 2; no bajarlo sin validar")
+    parser.add_argument("--multi-fruta", action="store_true",
+                        help="Cinta con varias naranjas en la zona: fotografía la mejor "
+                             "candidata en vez de rechazar el fotograma")
+    parser.add_argument("--aumento-inferencia", action="store_true",
+                        help="Reintento final con aumento en inferencia (TTA): más recall "
+                             "con naranjas distintas a las de entrenamiento, más lento")
+    parser.add_argument("--clases-fruta", action="store_true",
+                        help="Aceptar también clases COCO de fruta parecida (apple, lemon). "
+                             "Sube el recall con frutos atípicos y acepta manzanas: validar antes")
+    parser.add_argument("--nms-iou", type=float, default=None,
+                        help="IoU de NMS (ej. 0.45). Más bajo separa frutas que se tocan")
+    parser.add_argument("--min-edge-margin", type=int, default=5,
+                        help="Píxeles libres exigidos entre la fruta y el borde del fotograma")
     parser.add_argument("--min-sharpness-2", type=float, default=None)
     parser.add_argument("--min-sharpness-3", type=float, default=None)
     parser.add_argument("--min-contrast-2", type=float, default=None)
@@ -292,7 +308,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-contrast", type=float, default=None,
                         help="Contraste mínimo dentro de la fruta (10 en YOLO, 28 en background)")
     parser.add_argument("--lot", required=True, help="Identificador de lote")
-    parser.add_argument("--fruit", default=f"fruta_{uuid4().hex[:8]}_001", help="ID inicial de fruta")
+    parser.add_argument("--fruit", default=None, help="ID inicial de fruta; en ciclo se conserva hasta N")
     parser.add_argument("--camera", type=camera_source, default=0,
                         help="Índice o dispositivo de la primera cámara")
     parser.add_argument("--camera-2", type=camera_source,
@@ -311,6 +327,28 @@ def parse_args() -> argparse.Namespace:
                         help="Ancho solicitado a cada cámara (por defecto 1280)")
     parser.add_argument("--capture-height", type=int, default=720,
                         help="Alto solicitado a cada cámara (por defecto 720)")
+    parser.add_argument("--fps", type=float, default=None,
+                        help="FPS solicitados a la cámara (ej. 30). Súbelos si la fruta "
+                             "cruza la zona en pocos fotogramas")
+    parser.add_argument("--exposicion", type=float, default=None,
+                        help="Exposición manual. Windows: log2 de segundos (-7 ≈ 1/128 s). "
+                             "Linux V4L2: unidades de 100 µs (40 ≈ 1/250 s). Más corta = "
+                             "menos arrastre en fruta en movimiento; medir con la cinta andando")
+    parser.add_argument("--ganancia", type=float, default=None,
+                        help="Ganancia del sensor, para recuperar brillo tras acortar la exposición")
+    parser.add_argument("--sin-autofoco", action="store_true",
+                        help="Fijar el foco: evita que la cámara busque foco al entrar cada fruta")
+    parser.add_argument("--foco", type=float, default=None,
+                        help="Valor de foco fijo; usar junto a --sin-autofoco")
+    parser.add_argument("--sin-balance-auto", action="store_true",
+                        help="Fijar el balance de blancos: evita que el color de la fruta cambie entre tomas")
+    parser.add_argument("--balance-blancos", type=float, default=None,
+                        help="Temperatura de color fija en kelvin (ej. 4600)")
+    parser.add_argument("--buffer", type=int, default=1,
+                        help="Fotogramas en cola del driver. 1 evita analizar una posición ya pasada")
+    parser.add_argument("--descartar-fotogramas", type=int, default=0,
+                        help="Fotogramas a descartar antes de cada lectura, para drivers que "
+                             "ignoran el tamaño de buffer")
     parser.add_argument("--image", type=Path, help="Probar con una foto, sin cámara")
     parser.add_argument("--image-2", type=Path, help="Segunda foto de la misma fruta")
     parser.add_argument("--image-3", type=Path, help="Tercera foto de la misma fruta")
@@ -328,11 +366,19 @@ def parse_args() -> argparse.Namespace:
                         help="Cuadro visible cámara 3")
     parser.add_argument("--confirm-position", action="store_true", help="Confirmación visual del operador")
     parser.add_argument("--auto", action="store_true", help="Ráfaga por fruta al pasar; calibración B solo con detector background")
+    parser.add_argument('--timed-cycle', action='store_true', help='Ciclo de tres cámaras iniciado con C; repetición offline con --image/2/3')
+    parser.add_argument('--cycle-timeout', type=float, default=4.)
+    parser.add_argument('--stabilization', type=float, default=.4)
+    parser.add_argument('--cycle-burst', type=float, default=2.4)
+    parser.add_argument('--cycle-candidates', type=int, default=15)
+    parser.add_argument('--inference-threads', type=int, default=4)
+    parser.add_argument('--trigger-dir', type=Path, help='Bandeja optativa de eventos de cinta simulados')
+    parser.add_argument('--max-cycles', type=int, default=1, help='Ciclos en repetición offline con eventos')
     parser.add_argument("--gap-frames", type=int, default=3, help="Fotogramas sin fruta para cerrar o rearmar")
     parser.add_argument("--burst-count", type=int, default=10,
                         help="Máximo de candidatas por cámara en ráfaga (1 a 32; por defecto 10)")
-    parser.add_argument("--burst-keep", type=int, default=3,
-                        help="Mejores vistas a conservar por cámara (por defecto 3 = hasta 9 fotos con 3 cámaras; 0 conserva todas)")
+    parser.add_argument("--burst-keep", type=int, default=1,
+                        help="Mejores vistas por cámara (por defecto 1 = tres fotos; 0 conserva todas en modo legado)")
     parser.add_argument("--burst-duration", type=float, default=1.6,
                         help="Duración máxima de captura automática por fruta en segundos (por defecto 1.6)")
     parser.add_argument("--burst-interval-ms", type=int, default=100,
@@ -345,7 +391,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-framing", choices=("crop", "pad", "fruit"), default="fruit",
                         help="Recortar alrededor de la fruta o conservar todo con bordes")
     parser.add_argument("--evidence", type=Path, default=Path("evidencia_estacion1"))
-    return parser.parse_args()
+    args = parser.parse_args()
+    args.fruit_explicit = args.fruit is not None
+    args.fruit = args.fruit or ('N001' if args.timed_cycle else f'fruta_{uuid4().hex[:8]}_001')
+    return args
 
 
 def camera_source(value: str) -> int | str:
@@ -369,6 +418,21 @@ def _report(metadata: dict, photos: dict[str, Path], manifest: Path) -> None:
     }, ensure_ascii=False))
 
 
+def camera_settings_from_args(args: argparse.Namespace) -> CameraSettings:
+    """Ajustes de obturación, foco y buffer para fruta en movimiento."""
+    return CameraSettings(
+        fps=getattr(args, "fps", None),
+        exposure=getattr(args, "exposicion", None),
+        gain=getattr(args, "ganancia", None),
+        autofocus=False if getattr(args, "sin_autofoco", False) else None,
+        focus=getattr(args, "foco", None),
+        auto_white_balance=False if getattr(args, "sin_balance_auto", False) else None,
+        white_balance=getattr(args, "balance_blancos", None),
+        buffer_size=getattr(args, "buffer", 1),
+        drain_frames=getattr(args, "descartar_fotogramas", 0),
+    )
+
+
 def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
                 references: dict[str, Image.Image]) -> int:
     try:
@@ -389,12 +453,21 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
     position_detector = getattr(args, "position_detector", None)
     captures = {}
     try:
+        settings = camera_settings_from_args(args)
         for camera, index in indices.items():
-            captures[camera] = open_camera("opencv", index, args.capture_width, args.capture_height)
+            captures[camera] = open_camera("opencv", index, args.capture_width,
+                                           args.capture_height, settings)
             actual_width = round(captures[camera].get(cv2.CAP_PROP_FRAME_WIDTH))
             actual_height = round(captures[camera].get(cv2.CAP_PROP_FRAME_HEIGHT))
             print(f"{camera} (dispositivo {index}): captura {actual_width}×{actual_height} px; "
                   "JPG aceptado 480×640 px")
+            report = getattr(captures[camera], "settings_report", {})
+            if report:
+                print(f"{camera}: {describe_report(report)}")
+                rejected = unsupported(report)
+                if rejected:
+                    print(f"ADVERTENCIA {camera}: el driver no aceptó {', '.join(rejected)}; "
+                          "verifica el valor con la cinta en marcha antes de calibrar")
         cameras = tuple(indices)
         rotations = {camera: getattr(configs[camera], "rotation", 0) for camera in cameras}
         auto_rotate = bool(getattr(args, "auto_rotate", False))
@@ -664,10 +737,34 @@ def main() -> int:
             raise ValueError("--reference-2 requiere segunda cámara o imagen")
         if args.reference_3 and not (args.camera_3 is not None or args.image_3):
             raise ValueError("--reference-3 requiere tercera cámara o imagen")
+        if args.timed_cycle:
+            from .timed_capture import settings_from_args
+            settings_from_args(args)
+            if args.collect_training or args.auto or args.detector != 'yolo':
+                raise ValueError('--timed-cycle usa YOLO y disparo de ciclo; no combinar con --auto o --collect-training')
+            if not (args.image_3 if args.image else args.camera_3 is not None):
+                raise ValueError('El ciclo requiere tres cámaras o tres imágenes')
+            if not 1 <= args.inference_threads <= 32:
+                raise ValueError('--inference-threads debe estar entre 1 y 32')
+            if args.max_cycles < 1:
+                raise ValueError('--max-cycles debe ser positivo')
+            if not args.image and len({args.camera, args.camera_2, args.camera_3}) != 3:
+                raise ValueError('Las tres cámaras deben tener índices distintos')
+            if args.auto_rotate:
+                raise ValueError('Fija --rotate/2/3 antes del ciclo; --auto-rotate pertenece al modo legado')
+            import torch
+            torch.set_num_threads(args.inference_threads)
+        elif args.trigger_dir:
+            raise ValueError('--trigger-dir requiere --timed-cycle')
         args.position_detector = None
-        if args.detector == "yolo":
+        if args.detector == "yolo" and not (args.collect_training and not args.image):
             from .yolo_detector import YoloOrangeDetector
-            args.position_detector = YoloOrangeDetector(args.yolo_model, args.yolo_confidence)
+            args.position_detector = YoloOrangeDetector(
+                args.yolo_model, args.yolo_confidence,
+                multi_fruit=getattr(args, 'multi_fruta', False),
+                test_time_augment=getattr(args, 'aumento_inferencia', False),
+                accept_fruit_classes=getattr(args, 'clases_fruta', False),
+                nms_iou=getattr(args, 'nms_iou', None))
         if args.image:
             count = 3 if args.image_3 else (2 if args.image_2 else 1)
         else:
@@ -708,10 +805,18 @@ def main() -> int:
                 min_contrast=base_contrast if cam_contrast is None else cam_contrast,
                 yolo_confidence=yolo_overrides.get(camera),
                 rotation=rotation,
+                multi_fruit=getattr(args, 'multi_fruta', False),
+                min_edge_margin_px=getattr(args, 'min_edge_margin', 5),
             )
             if path:
                 with Image.open(path) as opened:
                     references[camera] = rotate_image(opened.copy(), rotation)
+        if args.timed_cycle:
+            from .timed_capture import run
+            return run(args, configs, references)
+        if args.collect_training and not args.image:
+            from .training_capture import run
+            return run(args, configs)
         if args.image:
             images = {}
             for camera, path in zip(names, (args.image, args.image_2, args.image_3)):
@@ -735,6 +840,9 @@ def main() -> int:
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"ERROR: {exc}")
         return 1
+    except KeyboardInterrupt:
+        print('Captura detenida; se conservan los guardados pendientes')
+        return 130
 
 
 if __name__ == "__main__":
