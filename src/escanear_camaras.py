@@ -292,26 +292,49 @@ def scan_pairs(cv2, indices, api, width=640, height=480, seconds=1.0, stagger=1.
         for second in indices[first_position + 1:]:
             measured = measure_group(cv2, [first, second], width, height, api,
                                      True, seconds, stagger=stagger)
-            pairs[(first, second)] = bool(measured.get('todas_entregan'))
+            if measured.get('todas_entregan'):
+                estado = 'conviven'
+            elif not measured.get('abrieron'):
+                estado = f"no abrió la {measured.get('indice_fallido')}"
+            else:
+                sin = [str(index) for index, value in measured.get('fps', {}).items()
+                       if not value]
+                estado = f"sin fotogramas en {', '.join(sin) or 'alguna'}"
+            pairs[(first, second)] = estado
     return pairs
 
 
 def pair_advice(pairs, indices) -> list:
-    good = [pair for pair, ok in pairs.items() if ok]
-    bad = [pair for pair, ok in pairs.items() if not ok]
+    good = [pair for pair, estado in pairs.items() if estado == 'conviven']
+    bad = [pair for pair, estado in pairs.items() if estado != 'conviven']
+    never_opened = [pair for pair, estado in pairs.items() if 'no abrió' in str(estado)]
     notes = []
     if not bad:
         notes.append('Todos los pares conviven. El problema aparece solo con las tres '
                      'juntas: falta ancho de banda para la tercera.')
         return notes
-    if not good:
-        notes.append('Ningún par convive: ni siquiera dos cámaras caben a la vez. '
-                     'Están todas en el mismo controlador USB.')
+    if not good and len(never_opened) == len(pairs):
+        notes.append(
+            'Ningún par llegó siquiera a ABRIR la segunda cámara. Eso no es ancho de '
+            'banda: a 640×480 caben de sobra dos flujos. Es que el driver no entrega '
+            'un segundo dispositivo.')
+        notes.append(
+            'Si antes funcionaban dos, lo que cambió es el entorno, no el código. '
+            'Revisa, en este orden: (1) que no haya otra aplicación con una cámara '
+            'tomada —Cámara de Windows, Teams, Zoom, OBS, Discord, el propio '
+            'navegador—; (2) que no haya quedado un proceso python.exe de una prueba '
+            'anterior sin cerrar; (3) desenchufar y volver a enchufar las tres.')
+        notes.append(
+            'Para comprobar si es la prueba o el equipo, abre dos cámaras con la '
+            'herramienta original: `python -m src.probe_cameras 1 2`. Si esa sí abre '
+            'dos, el problema está en esta prueba y no en tu hardware.')
+    elif not good:
+        notes.append('Ningún par convive: ni siquiera dos cámaras caben a la vez.')
     else:
         notes.append('Pares que SÍ conviven: '
                      + ', '.join(f'{a}+{b}' for a, b in good) + '.')
-        notes.append('Pares que NO: ' + ', '.join(f'{a}+{b}' for a, b in bad)
-                     + '. Esas comparten controlador USB.')
+        notes.append('Pares que NO: '
+                     + ', '.join(f'{a}+{b} ({pairs[(a, b)]})' for a, b in bad) + '.')
         counts = {}
         for a, b in bad:
             counts[a] = counts.get(a, 0) + 1
@@ -411,8 +434,8 @@ def main():
         api = backend_ids(cv2)[args.backend]
         print(f'Probando los índices {indices} de a DOS, para ver cuáles conviven.\n')
         pairs = scan_pairs(cv2, indices, api, args.ancho, args.alto, args.segundos)
-        for (first, second), ok in pairs.items():
-            print(f"  {first}+{second}: {'conviven' if ok else 'NO conviven'}")
+        for (first, second), estado in pairs.items():
+            print(f'  {first}+{second}: {estado}')
         print()
         notes = pair_advice(pairs, indices)
         for note in notes:
@@ -420,10 +443,10 @@ def main():
         if args.informe:
             args.informe.parent.mkdir(parents=True, exist_ok=True)
             args.informe.write_text(json.dumps(
-                {'pares': {f'{a}+{b}': ok for (a, b), ok in pairs.items()},
+                {'pares': {f'{a}+{b}': estado for (a, b), estado in pairs.items()},
                  'observaciones': notes}, ensure_ascii=False, indent=2), encoding='utf-8')
             print(f'\nInforme guardado en {args.informe}')
-        return 0 if any(pairs.values()) else 1
+        return 0 if any(estado == 'conviven' for estado in pairs.values()) else 1
 
     if args.grupo:
         indices = [int(value) for value in args.grupo.split(',') if value.strip()]

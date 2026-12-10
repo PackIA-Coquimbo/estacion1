@@ -329,12 +329,12 @@ class PairTests(unittest.TestCase):
 
         pairs = scan_pairs(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW,
                            seconds=0.01, stagger=0)
-        self.assertFalse(pairs[(1, 2)])
-        self.assertTrue(pairs[(1, 3)])
+        self.assertNotEqual(pairs[(1, 2)], 'conviven')
+        self.assertEqual(pairs[(1, 3)], 'conviven')
         notes = pair_advice(pairs, [1, 2, 3])
         joined = '\n'.join(notes)
         self.assertIn('1+2', joined)
-        self.assertIn('comparten controlador', joined)
+        self.assertIn('cámbiala de puerto', joined)
 
     def test_when_every_pair_works_the_problem_is_the_third(self):
         from src.escanear_camaras import pair_advice, scan_pairs
@@ -354,7 +354,22 @@ class PairTests(unittest.TestCase):
 
         pairs = scan_pairs(FakeCv2(behaviour), [1, 2], FakeCv2.CAP_DSHOW, seconds=0.01, stagger=0)
         notes = pair_advice(pairs, [1, 2])
+        # Abren pero no entregan: ancho de banda, no driver.
         self.assertTrue(any('ni siquiera dos' in note for note in notes))
+
+    def test_a_pair_where_the_second_never_opens_points_at_the_driver(self):
+        from src.escanear_camaras import pair_advice, scan_pairs
+
+        class SecondNeverOpens(FakeCapture):
+            def __init__(self, index):
+                super().__init__(opens=index == 1)
+
+        pairs = scan_pairs(FakeCv2(lambda index, api: SecondNeverOpens(index)),
+                           [1, 2], FakeCv2.CAP_DSHOW, seconds=0.01, stagger=0)
+        notes = pair_advice(pairs, [1, 2])
+        joined = '\n'.join(notes)
+        self.assertIn('no es ancho de banda', joined)
+        self.assertIn('probe_cameras', joined)
 
 
 class _ConflictCapture(_BandwidthCapture):
@@ -376,3 +391,73 @@ class _ConflictCapture(_BandwidthCapture):
     def release(self):
         _ConflictCapture.active.discard(self.index)
         super().release()
+
+
+class UsbSweepTests(unittest.TestCase):
+    """Barrido de estrategias: el orden de las operaciones cambia el resultado."""
+
+    def test_the_winning_strategy_is_reported_as_station_flags(self):
+        from src.diagnostico_usb import recipe, sweep
+
+        class OnlyIfOpenedFirst(FakeCapture):
+            """Solo entrega si nadie leyó antes de abrirla (abrir-todas-luego-leer)."""
+            streaming = set()
+
+            def __init__(self, index):
+                super().__init__()
+                self.index = index
+
+            def read(self):
+                OnlyIfOpenedFirst.streaming.add(self.index)
+                return super().read()
+
+        rows = sweep(FakeCv2(lambda index, api: OnlyIfOpenedFirst(index)),
+                     [1, 2], ['dshow'], [(640, 480)], [0], sleep=lambda s: None)
+        notes = recipe(rows, [1, 2])
+        self.assertTrue(any('FUNCIONA' in note for note in notes))
+        self.assertTrue(any('--backend dshow' in note for note in notes))
+
+    def test_it_stops_at_the_first_combination_that_works(self):
+        from src.diagnostico_usb import sweep
+
+        rows = sweep(FakeCv2(lambda index, api: FakeCapture()),
+                     [1, 2], ['dshow', 'msmf'], [(1280, 720), (640, 480)], [0, 1.5],
+                     sleep=lambda s: None)
+        self.assertTrue(rows[-1]['todas'])
+        self.assertEqual(sum(1 for row in rows if row['todas']), 1)
+
+    def test_a_second_camera_that_never_opens_is_not_blamed_on_bandwidth(self):
+        from src.diagnostico_usb import recipe, sweep
+
+        class SecondNeverOpens(FakeCapture):
+            def __init__(self, index):
+                super().__init__(opens=index == 1)
+
+        rows = sweep(FakeCv2(lambda index, api: SecondNeverOpens(index)),
+                     [1, 2], ['dshow'], [(640, 480)], [0], sleep=lambda s: None)
+        notes = recipe(rows, [1, 2])
+        joined = '\n'.join(notes)
+        self.assertIn('no es ancho de banda', joined)
+        self.assertIn('python.exe', joined)
+
+    def test_cameras_that_open_but_stay_silent_are_bandwidth(self):
+        from src.diagnostico_usb import recipe, sweep
+
+        rows = sweep(FakeCv2(lambda index, api: FakeCapture(delivers=False)),
+                     [1, 2], ['dshow'], [(640, 480)], [0], sleep=lambda s: None)
+        notes = recipe(rows, [1, 2])
+        self.assertTrue(any('ancho de banda USB' in note for note in notes))
+
+    def test_every_capture_is_released_between_attempts(self):
+        from src.diagnostico_usb import attempt
+
+        made = []
+
+        def behaviour(index, api):
+            capture = FakeCapture()
+            made.append(capture)
+            return capture
+
+        attempt(FakeCv2(behaviour), [1, 2], 0, 640, 480, True,
+                'abrir-todas-luego-leer', 0, sleep=lambda s: None)
+        self.assertTrue(all(capture.released for capture in made))
