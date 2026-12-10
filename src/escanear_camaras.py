@@ -184,7 +184,7 @@ def bandwidth_mbps(width, height, fourcc, fps):
 
 
 def measure_group(cv2, indices, width, height, api, force_mjpg, seconds=2.0,
-                  clock=None, warmup=0.5):
+                  clock=None, warmup=0.5, fps=None):
     """Abre todas a la vez y cuenta fotogramas reales de cada una."""
     from .camera_bringup import decode_fourcc, frame_is_black
     import time as _time
@@ -202,6 +202,14 @@ def measure_group(cv2, indices, width, height, api, force_mjpg, seconds=2.0,
                 capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
             capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
             capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            if fps:
+                capture.set(cv2.CAP_PROP_FPS, fps)
+            # Leer antes de abrir la siguiente: el driver no renegocia el formato
+            # —ni libera el ancho de banda isócrono reservado— hasta que el flujo
+            # arranca de verdad. Sin esto, la segunda cámara no abre nunca aunque
+            # se haya bajado la resolución de la primera.
+            for _ in range(3):
+                capture.read()
             captures[index] = capture
         deadline = clock() + warmup
         while clock() < deadline:           # descartar los primeros, suelen ser negros
@@ -232,13 +240,21 @@ def measure_group(cv2, indices, width, height, api, force_mjpg, seconds=2.0,
 
 
 def scan_group(cv2, indices, api, resolutions=GROUP_RESOLUTIONS, seconds=2.0,
-               min_fps=5.0):
-    """Busca la mayor resolución donde las tres cámaras entreguen a la vez."""
+               min_fps=5.0, frame_rates=(None, 15, 10)):
+    """Busca la mayor resolución donde las cámaras entreguen todas a la vez.
+
+    Barre también la tasa de fotogramas: bajar los FPS reduce el ancho de banda
+    igual que bajar la resolución, y conserva el detalle de la imagen, que es lo
+    que el detector necesita.
+    """
     results = []
     for width, height in resolutions:
         for force_mjpg in (True, False):
-            measured = measure_group(cv2, indices, width, height, api, force_mjpg, seconds)
-            measured.update({'ancho': width, 'alto': height, 'mjpg': force_mjpg})
+          for rate in frame_rates:
+            measured = measure_group(cv2, indices, width, height, api, force_mjpg,
+                                     seconds, fps=rate)
+            measured.update({'ancho': width, 'alto': height, 'mjpg': force_mjpg,
+                             'fps_pedidos': rate})
             measured['suficiente'] = bool(
                 measured.get('todas_entregan')
                 and min(measured.get('fps', {0: 0}).values()) >= min_fps)
@@ -246,6 +262,47 @@ def scan_group(cv2, indices, api, resolutions=GROUP_RESOLUTIONS, seconds=2.0,
             if measured['suficiente']:
                 return results           # la primera que sirve es la mayor
     return results
+
+
+def scan_pairs(cv2, indices, api, width=640, height=480, seconds=1.0):
+    """Qué cámaras pueden convivir de a dos.
+
+    Si 1+3 funciona y 1+2 no, las dos que fallan comparten controlador USB y la
+    solución es física: cambiar una de puerto, no tocar parámetros.
+    """
+    pairs = {}
+    for first_position, first in enumerate(indices):
+        for second in indices[first_position + 1:]:
+            measured = measure_group(cv2, [first, second], width, height, api,
+                                     True, seconds)
+            pairs[(first, second)] = bool(measured.get('todas_entregan'))
+    return pairs
+
+
+def pair_advice(pairs, indices) -> list:
+    good = [pair for pair, ok in pairs.items() if ok]
+    bad = [pair for pair, ok in pairs.items() if not ok]
+    notes = []
+    if not bad:
+        notes.append('Todos los pares conviven. El problema aparece solo con las tres '
+                     'juntas: falta ancho de banda para la tercera.')
+        return notes
+    if not good:
+        notes.append('Ningún par convive: ni siquiera dos cámaras caben a la vez. '
+                     'Están todas en el mismo controlador USB.')
+    else:
+        notes.append('Pares que SÍ conviven: '
+                     + ', '.join(f'{a}+{b}' for a, b in good) + '.')
+        notes.append('Pares que NO: ' + ', '.join(f'{a}+{b}' for a, b in bad)
+                     + '. Esas comparten controlador USB.')
+        counts = {}
+        for a, b in bad:
+            counts[a] = counts.get(a, 0) + 1
+            counts[b] = counts.get(b, 0) + 1
+        worst = max(counts, key=counts.get)
+        notes.append(f'La que más conflictos tiene es la {worst}: cámbiala de puerto '
+                     'primero, al lado opuesto del equipo.')
+    return notes
 
 
 def group_advice(results, indices, min_fps) -> list:
@@ -258,9 +315,10 @@ def group_advice(results, indices, min_fps) -> list:
             f"Las {len(indices)} cámaras entregan juntas a {best['ancho']}×{best['alto']} "
             f"({formato}), a {min(best['fps'].values()):.0f} fps la más lenta.")
         flag = '' if best['mjpg'] else ' --sin-mjpg'
+        rate = f" --fps {best['fps_pedidos']}" if best.get('fps_pedidos') else ''
         notes.append(
             'Pásale esto a la estación: --capture-width '
-            f"{best['ancho']} --capture-height {best['alto']}{flag}")
+            f"{best['ancho']} --capture-height {best['alto']}{flag}{rate}")
         if best['ancho'] < 1280:
             notes.append(
                 'No alcanzó 1280×720 con las tres juntas. Es ancho de banda USB: si '
@@ -297,6 +355,9 @@ def main():
     parser.add_argument('--alto', type=int, default=720)
     parser.add_argument('--camaras', type=int, default=3,
                         help='Cuántas cámaras necesita la estación')
+    parser.add_argument('--pares', default=None,
+                        help='Índices separados por coma: prueba de a DOS para ver '
+                             'cuáles conviven y cuáles comparten controlador USB')
     parser.add_argument('--grupo', default=None,
                         help='Índices separados por coma (ej. 1,2,3) para probarlas '
                              'TODAS A LA VEZ y encontrar hasta dónde aguanta el USB')
@@ -312,6 +373,25 @@ def main():
     import cv2
     quiet(cv2)
 
+    if args.pares:
+        indices = [int(value) for value in args.pares.split(',') if value.strip()]
+        api = backend_ids(cv2)[args.backend]
+        print(f'Probando los índices {indices} de a DOS, para ver cuáles conviven.\n')
+        pairs = scan_pairs(cv2, indices, api, args.ancho, args.alto, args.segundos)
+        for (first, second), ok in pairs.items():
+            print(f"  {first}+{second}: {'conviven' if ok else 'NO conviven'}")
+        print()
+        notes = pair_advice(pairs, indices)
+        for note in notes:
+            print(f'- {note}')
+        if args.informe:
+            args.informe.parent.mkdir(parents=True, exist_ok=True)
+            args.informe.write_text(json.dumps(
+                {'pares': {f'{a}+{b}': ok for (a, b), ok in pairs.items()},
+                 'observaciones': notes}, ensure_ascii=False, indent=2), encoding='utf-8')
+            print(f'\nInforme guardado en {args.informe}')
+        return 0 if any(pairs.values()) else 1
+
     if args.grupo:
         indices = [int(value) for value in args.grupo.split(',') if value.strip()]
         api = backend_ids(cv2)[args.backend]
@@ -320,7 +400,10 @@ def main():
         results = scan_group(cv2, indices, api, seconds=args.segundos,
                              min_fps=args.min_fps)
         for entry in results:
-            label = f"{entry['ancho']}×{entry['alto']} {'MJPG' if entry['mjpg'] else 'sin MJPG'}"
+            rate = entry.get('fps_pedidos')
+            label = (f"{entry['ancho']}×{entry['alto']} "
+                     f"{'MJPG' if entry['mjpg'] else 'sin MJPG'}"
+                     f"{f' @{rate}fps' if rate else ''}")
             if not entry.get('abrieron'):
                 print(f"  {label}: no abrió la cámara {entry.get('indice_fallido')}")
             elif entry.get('todas_entregan'):

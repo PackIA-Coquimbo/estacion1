@@ -11,6 +11,7 @@ class FakeCv2:
     CAP_DSHOW, CAP_MSMF, CAP_ANY = 700, 1400, 0
     CAP_PROP_FRAME_WIDTH, CAP_PROP_FRAME_HEIGHT = 3, 4
     CAP_PROP_FOURCC = 6
+    CAP_PROP_FPS = 5
 
     def __init__(self, behaviour):
         self.behaviour = behaviour
@@ -275,3 +276,86 @@ class _BandwidthCapture(FakeCapture):
         if self.width * self.height > self.max_pixels:
             return False, None
         return True, np.full((self.height, self.width, 3), 120, dtype=np.uint8)
+
+
+class FormatNegotiationTests(unittest.TestCase):
+    """El driver no libera ancho de banda hasta que el flujo arranca."""
+
+    def test_each_camera_is_read_before_opening_the_next(self):
+        order = []
+
+        class Tracked(_BandwidthCapture):
+            def read(self):
+                order.append(('read', self.index))
+                return super().read()
+
+        def behaviour(index, api):
+            order.append(('open', index))
+            return Tracked(index, max_pixels=1280 * 720)
+
+        from src.escanear_camaras import measure_group
+        measure_group(FakeCv2(behaviour), [1, 2], 640, 480, FakeCv2.CAP_DSHOW,
+                      True, seconds=0.01, warmup=0.0)
+        first_read = order.index(('read', 1))
+        second_open = order.index(('open', 2))
+        self.assertLess(first_read, second_open,
+                        'hay que leer de la primera antes de abrir la segunda')
+
+
+class PairTests(unittest.TestCase):
+    def test_pairs_that_share_a_controller_are_identified(self):
+        from src.escanear_camaras import pair_advice, scan_pairs
+
+        def behaviour(index, api):
+            # 1 y 2 se pelean; 3 convive con cualquiera.
+            return _ConflictCapture(index, conflicts={1, 2})
+
+        pairs = scan_pairs(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW,
+                           seconds=0.01)
+        self.assertFalse(pairs[(1, 2)])
+        self.assertTrue(pairs[(1, 3)])
+        notes = pair_advice(pairs, [1, 2, 3])
+        joined = '\n'.join(notes)
+        self.assertIn('1+2', joined)
+        self.assertIn('comparten controlador', joined)
+
+    def test_when_every_pair_works_the_problem_is_the_third(self):
+        from src.escanear_camaras import pair_advice, scan_pairs
+
+        def behaviour(index, api):
+            return _BandwidthCapture(index, max_pixels=1280 * 720)
+
+        pairs = scan_pairs(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW, seconds=0.01)
+        notes = pair_advice(pairs, [1, 2, 3])
+        self.assertTrue(any('solo con las tres juntas' in note for note in notes))
+
+    def test_when_no_pair_works_it_is_a_single_controller(self):
+        from src.escanear_camaras import pair_advice, scan_pairs
+
+        def behaviour(index, api):
+            return _BandwidthCapture(index, max_pixels=0)
+
+        pairs = scan_pairs(FakeCv2(behaviour), [1, 2], FakeCv2.CAP_DSHOW, seconds=0.01)
+        notes = pair_advice(pairs, [1, 2])
+        self.assertTrue(any('ni siquiera dos' in note for note in notes))
+
+
+class _ConflictCapture(_BandwidthCapture):
+    """Simula cámaras que no pueden transmitir a la vez si comparten controlador."""
+
+    active = set()
+
+    def __init__(self, index, conflicts):
+        super().__init__(index, max_pixels=1280 * 720)
+        self.conflicts = conflicts
+
+    def read(self):
+        busy = _ConflictCapture.active - {self.index}
+        if self.index in self.conflicts and busy & self.conflicts:
+            return False, None
+        _ConflictCapture.active.add(self.index)
+        return super().read()
+
+    def release(self):
+        _ConflictCapture.active.discard(self.index)
+        super().release()
