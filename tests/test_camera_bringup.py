@@ -67,7 +67,8 @@ def run(behaviour, indices=None, width=1280, height=720, **kwargs):
     clock = Clock()
     opened = []
 
-    def opener(_backend, index, open_width, open_height, _settings):
+    def opener(_backend, index, open_width, open_height, _settings,
+               _api=None, _force_mjpg=True):
         opened.append((index, open_width, open_height))
         capture = behaviour(index, open_width, open_height)
         if capture is None:
@@ -155,11 +156,11 @@ class BringUpTests(unittest.TestCase):
     def test_duplicate_indices_are_rejected(self):
         with self.assertRaises(ValueError):
             bring_up({'camara_0': 1, 'camara_1': 1}, 640, 480,
-                     opener=lambda *a: None, cv2_module=FakeCv2)
+                     opener=lambda *a, **k: None, cv2_module=FakeCv2)
 
     def test_no_cameras_is_rejected(self):
         with self.assertRaises(ValueError):
-            bring_up({}, 640, 480, opener=lambda *a: None, cv2_module=FakeCv2)
+            bring_up({}, 640, 480, opener=lambda *a, **k: None, cv2_module=FakeCv2)
 
 
 class DiagnosisTests(unittest.TestCase):

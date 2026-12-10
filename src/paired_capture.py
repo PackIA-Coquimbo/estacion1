@@ -349,6 +349,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--descartar-fotogramas", type=int, default=0,
                         help="Fotogramas a descartar antes de cada lectura, para drivers que "
                              "ignoran el tamaño de buffer")
+    parser.add_argument("--backend", default=None,
+                        help="Backend de captura: dshow, msmf, any. Usa el que indique "
+                             "src.escanear_camaras si las cámaras no entregan imagen")
+    parser.add_argument("--sin-mjpg", dest="force_mjpg", action="store_false", default=True,
+                        help="No forzar MJPG; en MSMF puede dejar la cámara sin fotogramas")
     parser.add_argument("--image", type=Path, help="Probar con una foto, sin cámara")
     parser.add_argument("--image-2", type=Path, help="Segunda foto de la misma fruta")
     parser.add_argument("--image-3", type=Path, help="Tercera foto de la misma fruta")
@@ -456,7 +461,9 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
         settings = camera_settings_from_args(args)
         for camera, index in indices.items():
             captures[camera] = open_camera("opencv", index, args.capture_width,
-                                           args.capture_height, settings)
+                                           args.capture_height, settings,
+                                           getattr(args, "backend", None),
+                                           getattr(args, "force_mjpg", True))
             actual_width = round(captures[camera].get(cv2.CAP_PROP_FRAME_WIDTH))
             actual_height = round(captures[camera].get(cv2.CAP_PROP_FRAME_HEIGHT))
             print(f"{camera} (dispositivo {index}): captura {actual_width}×{actual_height} px; "

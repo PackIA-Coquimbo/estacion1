@@ -229,6 +229,12 @@ def main():
     parser.add_argument('--fps', type=float, default=None)
     parser.add_argument('--buffer', type=int, default=1)
     parser.add_argument('--descartar-fotogramas', type=int, default=0)
+    parser.add_argument('--backend', default=None,
+                        help="Backend de captura: dshow, msmf, any. Por defecto prueba "
+                             "dshow, luego msmf. Usa el que indique src.escanear_camaras")
+    parser.add_argument('--sin-mjpg', dest='force_mjpg', action='store_false', default=True,
+                        help='No forzar MJPG. En MSMF fijar el FOURCC tras abrir puede '
+                             'dejar la cámara sin entregar fotogramas')
     parser.add_argument('--muestras', type=Path, default=Path('logs/muestras'),
                         help='Carpeta donde dejar una foto por cámara, para identificar '
                              'cuál índice es cuál. Vacío para no guardarlas')
@@ -237,9 +243,15 @@ def main():
 
     indices = {'camara_0': args.camera, 'camara_1': args.camera_2, 'camara_2': args.camera_3}
     requested = (args.capture_width, args.capture_height)
-    print(f'Abriendo {len(indices)} cámaras a {requested[0]}×{requested[1]}…\n')
+    import cv2
+    from .escanear_camaras import quiet
+    quiet(cv2)        # sin esto el diluvio de advertencias tapa el diagnóstico
+    detail = f"backend {args.backend or 'automático'}, "
+    detail += 'MJPG' if args.force_mjpg else 'sin MJPG'
+    print(f'Abriendo {len(indices)} cámaras a {requested[0]}×{requested[1]} ({detail})…\n')
     captures, statuses, resolution = bring_up(
-        indices, *requested, settings=camera_settings_from_args(args))
+        indices, *requested, settings=camera_settings_from_args(args),
+        api=args.backend, force_mjpg=args.force_mjpg)
     for line in report_lines(statuses, resolution, requested):
         print(line)
     bringup_ok = len(captures) == len(indices)
