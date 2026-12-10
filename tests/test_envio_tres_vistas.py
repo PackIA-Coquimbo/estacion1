@@ -1,7 +1,9 @@
-"""E5 como hub: una foto por cámara, acuse de recibo y reintentos sin duplicar.
+"""Envío a E5: imágenes opcionales de trazabilidad, acuse y reintentos.
 
-E5 recibe y reenvía a E2. E2 necesita las tres vistas, así que el emisor ya no
-puede mandar solo la más nítida. E5 confirma recepción; no devuelve clasificación.
+E5 **no** reenvía a E2: su guía dice que la imagen es opcional y que ese flujo no
+reemplaza el mecanismo de E1 hacia E2. Por eso el modo por defecto sube una sola
+vista. `todas` existe para cuando se quiera la trazabilidad completa en E5, que
+acepta varias imágenes por fruta (clave de duplicado: id_fruta + sha256).
 """
 
 import json
@@ -65,7 +67,7 @@ class ThreeViewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             outbox = staged(Path(temporary))
             recorder = Recorder()
-            drain(outbox, 'L1', BASE, **recorder.kwargs)
+            drain(outbox, 'L1', BASE, views='todas', **recorder.kwargs)
         self.assertEqual(len(recorder.photos), 3)
         self.assertEqual(sorted(photo['camara'] for photo in recorder.photos),
                          sorted(CAMERAS))
@@ -75,7 +77,7 @@ class ThreeViewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             outbox = staged(Path(temporary))
             recorder = Recorder()
-            sent = drain(outbox, 'L1', BASE, **recorder.kwargs)
+            sent = drain(outbox, 'L1', BASE, views='todas', **recorder.kwargs)
         self.assertEqual(len(recorder.messages), 1)
         self.assertEqual(sent, 1)
 
@@ -83,7 +85,7 @@ class ThreeViewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             outbox = staged(Path(temporary))
             recorder = Recorder()
-            drain(outbox, 'L1', BASE, **recorder.kwargs)
+            drain(outbox, 'L1', BASE, views='todas', **recorder.kwargs)
         for photo in recorder.photos:
             self.assertIn(photo['camara'], CAMERAS)
             self.assertEqual(photo['lote'], 'L1')
@@ -94,7 +96,7 @@ class ThreeViewTests(unittest.TestCase):
             outbox = staged(Path(temporary))
             recorder = Recorder()
             drain(outbox, 'L1', BASE, **recorder.kwargs)
-            drain(outbox, 'L1', BASE, **recorder.kwargs)
+            drain(outbox, 'L1', BASE, views='todas', **recorder.kwargs)
         self.assertEqual(len(recorder.photos), 3)
         self.assertEqual(len(recorder.messages), 1)
 
@@ -104,9 +106,9 @@ class ThreeViewTests(unittest.TestCase):
             outbox = staged(Path(temporary))
             recorder = Recorder(fail_cameras={CAMERAS[1]})
             with self.assertRaises(TimeoutError):
-                drain(outbox, 'L1', BASE, **recorder.kwargs)
+                drain(outbox, 'L1', BASE, views='todas', **recorder.kwargs)
             delivered_first = [photo['camara'] for photo in recorder.photos]
-            drain(outbox, 'L1', BASE, **recorder.kwargs)
+            drain(outbox, 'L1', BASE, views='todas', **recorder.kwargs)
         self.assertEqual(delivered_first, [CAMERAS[0]])
         # La cámara 0 se envió una sola vez en total.
         self.assertEqual(sum(1 for photo in recorder.photos
@@ -119,7 +121,7 @@ class ThreeViewTests(unittest.TestCase):
             outbox = staged(Path(temporary))
             recorder = Recorder(fail_cameras={CAMERAS[2]})
             with self.assertRaises(TimeoutError):
-                drain(outbox, 'L1', BASE, **recorder.kwargs)
+                drain(outbox, 'L1', BASE, views='todas', **recorder.kwargs)
             record = receipt(outbox)
         self.assertTrue(record['vistas'][CAMERAS[0]]['enviada'])
         self.assertTrue(record['vistas'][CAMERAS[1]]['enviada'])
@@ -150,6 +152,14 @@ class ThreeViewTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 drain(outbox, 'L1', BASE, views='alguna', **Recorder().kwargs)
 
+    def test_the_default_sends_a_single_view_because_e5_does_not_relay(self):
+        """E5 no reenvía a E2 y conserva solo 500 imágenes: una por fruta basta."""
+        with tempfile.TemporaryDirectory() as temporary:
+            outbox = staged(Path(temporary))
+            recorder = Recorder()
+            drain(outbox, 'L1', BASE, **recorder.kwargs)
+        self.assertEqual(len(recorder.photos), 1)
+
 
 class AcknowledgementTests(unittest.TestCase):
     """E5 confirma recepción; no clasifica. El acuse puede ser mínimo."""
@@ -159,24 +169,26 @@ class AcknowledgementTests(unittest.TestCase):
             outbox = staged(Path(temporary))
             recorder = Recorder(image_status=200, image_body={'ok': True},
                                 json_body={'ok': True})
-            self.assertEqual(drain(outbox, 'L1', BASE, **recorder.kwargs), 1)
+            self.assertEqual(drain(outbox, 'L1', BASE, views='todas',
+                                   **recorder.kwargs), 1)
         self.assertEqual(len(recorder.photos), 3)
 
     def test_accepted_is_a_valid_acknowledgement(self):
         with tempfile.TemporaryDirectory() as temporary:
             outbox = staged(Path(temporary))
             recorder = Recorder(image_status=202)
-            self.assertEqual(drain(outbox, 'L1', BASE, **recorder.kwargs), 1)
+            self.assertEqual(drain(outbox, 'L1', BASE, views='todas',
+                                   **recorder.kwargs), 1)
 
     def test_an_error_status_names_the_camera_and_what_to_ask_e5(self):
         with tempfile.TemporaryDirectory() as temporary:
             outbox = staged(Path(temporary))
             recorder = Recorder(image_status=409)
             with self.assertRaises(ValueError) as caught:
-                drain(outbox, 'L1', BASE, **recorder.kwargs)
+                drain(outbox, 'L1', BASE, views='todas', **recorder.kwargs)
         message = str(caught.exception)
         self.assertIn('409', message)
-        self.assertIn('una imagen por cámara', message)
+        self.assertIn('404', message)
 
     def test_an_acknowledgement_for_another_fruit_is_rejected(self):
         """Si E5 confunde frutas, es peor dejarlo pasar que fallar."""
@@ -184,7 +196,7 @@ class AcknowledgementTests(unittest.TestCase):
             outbox = staged(Path(temporary))
             recorder = Recorder(image_body={'id_fruta': 'N999'})
             with self.assertRaisesRegex(ValueError, 'identidad'):
-                drain(outbox, 'L1', BASE, **recorder.kwargs)
+                drain(outbox, 'L1', BASE, views='todas', **recorder.kwargs)
 
 
 class LegacyReceiptTests(unittest.TestCase):

@@ -117,89 +117,41 @@ ancho de banda USB insuficiente para tres flujos, flujo sin comprimir, fotograma
 negros por falta de luz, o ciclo que no cabe en 4 segundos. Si las tres cámaras no
 entran a 1280×720, baja la resolución y lo avisa en vez de seguir con dos.
 
-### Entrega: E1 → E5 (hub) → E2
+### Entrega: dos destinos distintos
 
-Las estaciones están unidas por un switch y la Estación 5 hace de hub: recibe y
-reparte. La captura y el envío corren en **procesos separados**, para que la
-captura nunca se quede esperando la red y pierda la ventana de 4 segundos.
+Verificado contra los repositorios de [E5](https://github.com/PackIA-Coquimbo/estacion5)
+y [E2](https://github.com/PackIA-Coquimbo/estacion2) el 10 de diciembre de 2026.
 
-```powershell
-# Terminal 1: captura, escribe en salidas_estacion2/
-.\.venv\Scripts\python.exe -m src.paired_capture --timed-cycle --lot Prueba_001 --camera 0 --camera-2 1 --camera-3 2 --multi-fruta
-
-# Terminal 2: sube cada naranja completa a E5
-.\.venv\Scripts\python.exe -m src.send_e5 --watch --lot Prueba_001 --base-url http://192.168.0.10:8000 --vistas todas
-```
-
-`--vistas todas` sube **una foto por cámara**, cada una con el campo `camara` para
-que E2 las distinga. Antes el emisor subía solo la más nítida, suficiente cuando
-E5 solo alimentaba su panel de trazabilidad y no reenviaba a E2. Hay comprobantes
-por vista: un corte a mitad reintenta solo lo que faltaba y nunca registra la
-misma fruta dos veces. E5 confirma recepción (200, 201 o 202); no devuelve
-clasificación.
-
-Antes de la primera entrega real conviene comprobar el alcance:
-
-```powershell
-.\.venv\Scripts\python.exe -B -m src.verificar_red --host 192.168.0.10:8000
-```
-
-La ruta alternativa, entregar directo a E2, usa `src/send_e2.py --protocol grouped`
-sobre una carpeta compartida; ahí hay que verificar además que el reemplazo
-atómico aguante sobre el recurso de red (`--canal` de `verificar_red`).
-
-### Si la fruta pasara sin detenerse
-
-Hay soporte para ese montaje (seguimiento por fruta con predicción de velocidad y
-desenfoque de movimiento sintético), descrito en
-[la guía de cinta en movimiento](docs/cinta_en_movimiento.md). **No se usa en el
-montaje actual**, donde la naranja se detiene. Nada de eso está medido con la
-cinta real.
-
-| Problema | Síntoma | Opción |
+| Destino | Qué va | Transporte |
 |---|---|---|
-| Varias naranjas en la zona | `varias_frutas_en_zona` y se descarta el fotograma | `--multi-fruta` |
-| Fruta arrastrada por el movimiento | `imagen_borrosa` o sin detección | `--exposicion` corta + luz |
-| Fotograma atrasado respecto a la fruta | La caja no coincide con la fruta visible | `--buffer 1` |
-| La cámara busca foco en cada fruta | Nitidez irregular sin causa | `--sin-autofoco --foco` |
-| Color de la fruta cambia entre tomas | Confianza irregular entre cámaras | `--sin-balance-auto` |
-| Umbral elegido a mano | Fruta perdida o falsos positivos | `train_detector evaluate --barrido` |
+| E5 (`192.168.0.10:8000`) | El JSON de la lectura v3, y opcionalmente una imagen | HTTP |
+| E2 (`192.168.0.12`) | **Las tres fotos** | Carpeta compartida |
 
-Con `--multi-fruta` se fotografía la mejor candidata de la zona —fruta completa en
-el cuadro, luego cercanía al centro, luego confianza— en vez de rechazar el
-fotograma. Sin la opción, el flujo de una naranja a la vez no cambia.
-
-Los ajustes de cámara (exposición manual, ganancia, foco fijo, balance fijo, FPS y
-buffer de un fotograma) se piden por CLI y la estación informa al abrir **qué
-aceptó realmente el driver**: muchas cámaras USB ignoran estas propiedades en
-silencio. Las unidades de exposición dependen del driver (Windows log2 de
-segundos, Linux V4L2 unidades de 100 µs), así que hay que medirlas.
-
-### Medir la cinta con un video grabado
-
-Antes de ajustar parámetros en la máquina, graba un video de la pista con la cámara
-en su montaje definitivo. Así se prueban umbral, exposición y ROI muchas veces sin
-estar en la estación:
+**E5 no reenvía las fotos a E2.** Su guía dice que los flujos entre estaciones se
+mantienen aparte y que su carga de imagen no reemplaza el mecanismo E1→E2; en su
+código no hay lógica de reenvío. E5 consolida lecturas por fruta para que E4
+decida y para su panel.
 
 ```powershell
-.\.venv\Scripts\python.exe -B -m src.diagnostico_cinta --video logs/cinta_prueba.mp4 --guardar-vistas logs/diagnostico/vistas --informe logs/diagnostico/cinta.json
+# Lectura v3 + una imagen de trazabilidad
+.\.venv\Scripts\python.exe -m src.send_e5 --watch --lot Prueba_001 --base-url http://192.168.0.10:8000
+
+# Las tres fotos a E2, por la carpeta que ambos equipos ven
+.\.venv\Scripts\python.exe -m src.send_e2 --watch --protocol grouped --channel Z:\
 ```
 
-Reporta **fotogramas por fruta** —el número que condiciona todo lo demás—, tasa de
-detección, motivos de rechazo, frutas seguidas y vistas ambiguas, con avisos de qué
-revisar. Si el paso dura menos de unos 5 fotogramas, no hay configuración del
-detector que lo compense: hay que subir FPS, ampliar la zona o bajar la velocidad.
+El camino a E2 **no necesita código nuevo en ninguna de las dos estaciones**: su
+listener acepta `--shm-dir` para leer de cualquier carpeta, `--expected-photos` ya
+vale 3, y su convención `<uid>-<naranja>.<foto>.jpg` es la que escribe el protocolo
+agrupado de aquí. Falta solo compartir la carpeta y comprobar que el reemplazo
+atómico aguanta sobre el recurso de red:
 
-Compara `frutas_seguidas` con el número de naranjas que realmente pusiste en la
-cinta: si cuenta más, duplica; si cuenta menos, pierde. **Ese conteo es la medición
-del propio sistema, no la verdad.**
+```powershell
+.\.venv\Scripts\python.exe -B -m src.verificar_red --canal Z:\ --host 192.168.0.10:8000
+```
 
-El seguimiento (`src/cinta.py`) sigue cada fruta con su velocidad estimada y cierra
-el evento cuando esa naranja sale de la zona. Resuelve los duplicados dentro de una
-cámara, **no** la asociación entre cámaras: cuando pasan dos naranjas juntas en el
-mismo fotograma no se sabe qué caja de las cámaras secundarias corresponde a cuál
-fruta, y esas vistas quedan marcadas en `vistas_ambiguas`. El ciclo `--timed-cycle`
-todavía no usa este seguimiento; se valida primero sobre video grabado.
+El detalle, con las IP planificadas y lo que falta registrar en el router, está en
+[la guía de puesta en marcha](docs/puesta_en_marcha.md).
 
 ## Enviar las imágenes a E2
 
