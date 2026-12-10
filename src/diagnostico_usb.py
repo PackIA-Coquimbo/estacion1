@@ -80,15 +80,20 @@ def attempt(cv2, indices, api, width, height, force_mjpg, strategy, stagger,
         if strategy == 'configurar-al-final':
             for capture in captures:
                 _configure(cv2, capture, width, height, force_mjpg)
+        from .camera_bringup import decode_fourcc
         for index, capture in zip(indices, captures):
             if _read_ok(cv2, capture):
                 result['entregan'].append(index)
+            # El formato real importa aunque la cámara no entregue: si pedimos
+            # 640x480 y el driver dejó 1280x720, bajar resolución no probó nada.
+            try:
+                result.setdefault('formatos', {})[index] = {
+                    'ancho': round(capture.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                    'alto': round(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                    'fourcc': decode_fourcc(capture.get(cv2.CAP_PROP_FOURCC))}
+            except Exception:
+                pass
         result['todas'] = len(result['entregan']) == len(indices)
-        if result['todas']:
-            first = captures[0]
-            result['formato'] = {
-                'ancho': round(first.get(cv2.CAP_PROP_FRAME_WIDTH)),
-                'alto': round(first.get(cv2.CAP_PROP_FRAME_HEIGHT))}
         return result
     except Exception as error:
         result['error'] = str(error)
@@ -113,6 +118,8 @@ def sweep(cv2, indices, backends, resolutions, staggers, strategies=STRATEGIES,
                'alto': height, 'pausa': stagger, 'mjpg': force_mjpg,
                'abiertas': len(outcome['abiertas']),
                'entregan': len(outcome['entregan']),
+               'cuales_entregan': list(outcome['entregan']),
+               'formatos': outcome.get('formatos', {}),
                'fallo_al_abrir': outcome.get('fallo_al_abrir'),
                'todas': bool(outcome.get('todas'))}
         rows.append(row)
@@ -137,10 +144,35 @@ def recipe(rows, indices) -> list:
                 'haya otra aplicación con una cámara tomada, y que no quede un '
                 'python.exe de una prueba anterior corriendo.')
         else:
+            delivered = max((row['entregan'] for row in rows), default=0)
+            formats = {}
+            for row in rows:
+                for entry in row.get('formatos', {}).values():
+                    formats[(entry['ancho'], entry['alto'], entry['fourcc'])] = True
+            sizes = sorted({(ancho, alto) for ancho, alto, _ in formats})
+            codes = sorted({code for _, _, code in formats if code})
             notes.append(
-                f'Se abrieron {opened} pero no todas entregaron imagen: eso sí es '
-                'ancho de banda USB. Reparte las cámaras entre controladores '
-                'distintos o usa un hub con alimentación propia.')
+                f'Se abrieron {opened} pero solo {delivered} entregó imagen a la vez.')
+            if codes and all(code.upper() not in ('MJPG', 'MPEG') for code in codes):
+                notes.append(
+                    f"Las cámaras entregan {', '.join(codes)}, sin comprimir, y nunca "
+                    'MJPG aunque se les pida. A 640×480 sin comprimir cada flujo pide '
+                    '~150 Mbps y un controlador USB 2.0 da ~480 en total, compartidos '
+                    'entre las tres: no alcanza.')
+            if len(sizes) == 1:
+                ancho, alto = sizes[0]
+                notes.append(
+                    f'Además el driver se quedó en {ancho}×{alto} aunque se le pidieran '
+                    'resoluciones menores: por eso bajar resolución no cambió nada.')
+            notes.append(
+                'Esto es ancho de banda USB y ya no se arregla por software. Si las '
+                'cámaras cuelgan de un extensor o hub, recuerda que un hub pasivo NO '
+                'agrega ancho de banda: reparte el del único puerto donde está '
+                'enchufado, así que tres cámaras ahí tienen un tercio cada una.')
+            notes.append(
+                'En orden: (1) una cámara por puerto nativo distinto; (2) un hub USB '
+                '3.0 con alimentación propia y multi-TT, que sí da ancho de banda '
+                'propio a cada puerto; (3) cámaras que admitan MJPG de verdad.')
         return notes
     best = winners[0]
     flag = '' if best['mjpg'] else ' --sin-mjpg'
@@ -156,8 +188,8 @@ def recipe(rows, indices) -> list:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--indices', default='1,2,3')
-    parser.add_argument('--backends', default='dshow,msmf')
-    parser.add_argument('--resoluciones', default='1280x720,640x480')
+    parser.add_argument('--backends', default='msmf,dshow')
+    parser.add_argument('--resoluciones', default='640x480,320x240')
     parser.add_argument('--pausas', default='0,1.5')
     parser.add_argument('--informe', type=Path, default=Path('logs/diagnostico_usb.json'))
     args = parser.parse_args()
@@ -186,8 +218,13 @@ def main():
         if row['fallo_al_abrir'] is not None:
             print(f"{mark}{detail} → no abrió la {row['fallo_al_abrir']}")
         else:
+            real = ''
+            entry = next(iter(row.get('formatos', {}).values()), None)
+            if entry:
+                real = f" [real {entry['ancho']}×{entry['alto']} {entry['fourcc'] or '?'}]"
+            cuales = row.get('cuales_entregan') or []
             print(f"{mark}{detail} → abiertas {row['abiertas']}, "
-                  f"entregan {row['entregan']}")
+                  f"entregan {row['entregan']} {cuales}{real}")
 
     rows = sweep(cv2, indices, backends, resolutions, staggers, report=show)
     print()
