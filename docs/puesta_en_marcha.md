@@ -1,7 +1,7 @@
 # Puesta en marcha de la Estación 1
 
-Orden a seguir el día de la prueba, desde enchufar las cámaras hasta entregar a
-E2. Cada paso depende del anterior: si uno falla, no sirve saltar al siguiente.
+Orden a seguir el día de la prueba, desde enchufar las cámaras hasta que las
+tres fotos salgan hacia E5, que es quien reparte a E2. Cada paso depende del anterior: si uno falla, no sirve saltar al siguiente.
 
 **Montaje:** la cinta trae **una naranja a la vez**, se detiene **4 segundos** y
 pasa la siguiente. En esos 4 segundos la estación debe conseguir una vista válida
@@ -67,42 +67,77 @@ asomarse por el borde, sin esa opción el fotograma se rechaza entero con
 
 ## 4. Comprobar el transporte por la LAN
 
-Antes de intentar una entrega real:
+Antes de intentar una entrega real, comprueba que alcanzas a la Estación 5:
 
 ```powershell
-.\.venv\Scripts\python.exe -B -m src.verificar_red --canal \\192.168.0.20\packia\canal --host 192.168.0.10:8000
+.\.venv\Scripts\python.exe -B -m src.verificar_red --host 192.168.0.10:8000
 ```
 
-Prueba la ruta real con datos del tamaño real: crea `estacion2_inbox`, escribe,
-hace el reemplazo atómico, lee de vuelta, toma el lock y mide cuánto tarda. Sobre
-un recurso de red el reemplazo atómico **no está garantizado**; si falla, E2 puede
-leer un archivo a medio escribir y eso es peor que no entregar.
+Si no responde: equipo apagado, fuera de la red del switch, o firewall de Windows
+cerrado en ese puerto. El switch en sí no se comprueba ni se configura — solo
+transporta paquetes.
 
-Esto solo prueba el transporte. Que E2 acepte el contrato es otra cosa.
+## 5. Entregar: dos procesos, no uno
 
-### La pregunta que hay que cerrar con los otros equipos
+El flujo acordado es **E1 → E5 (hub) → E2**. La captura y el envío corren por
+separado a propósito: así la captura nunca se queda esperando la red y pierde la
+ventana de 4 segundos.
 
-No está definido si las imágenes van **directo a E2** o **a E5 y E5 las reparte**.
-Afecta al código, así que conviene preguntarlo temprano:
-
-- **Directo a E2 por carpeta compartida:** E2 comparte una carpeta, tú apuntas
-  `--channel` a la ruta UNC. No requiere código nuevo.
-- **Vía E5 por HTTP:** ya existe `src/send_e5.py` (POST a `/api/v1/ingest/e1` y
-  `/api/v1/ingest/e1/imagen`, contrato v3, con recibos para no duplicar fruta).
-  Falta que E5 confirme si acepta reenviar a E2 y con qué contrato.
-
-Lo que no conviene es dejarlo para el momento de la prueba: son dos integraciones
-distintas y ninguna está confirmada todavía.
-
-## 5. Entregar a E2
+**Terminal 1 — captura.** Escribe las tres vistas y el manifiesto en
+`salidas_estacion2/`:
 
 ```powershell
 .\.venv\Scripts\python.exe -m src.paired_capture --timed-cycle --lot Prueba_001 ^
-  --camera 0 --camera-2 1 --camera-3 2 --multi-fruta --channel \\192.168.0.20\packia\canal
+  --camera 0 --camera-2 1 --camera-3 2 --multi-fruta ^
+  --sin-autofoco --foco 25 --sin-balance-auto --balance-blancos 4600 --buffer 1
 ```
 
-Revisa que el manifiesto traiga `capture_complete: true` y las tres vistas. Con
-menos de tres, el paquete va incompleto y E2 lo rechaza.
+**Terminal 2 — envío a E5.** Vigila la carpeta y sube cada naranja completa:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.send_e5 --watch --lot Prueba_001 ^
+  --base-url http://192.168.0.10:8000 --vistas todas
+```
+
+`--vistas todas` sube **una foto por cámara**, que es lo que E2 necesita. Antes el
+emisor subía solo la más nítida, que alcanzaba cuando E5 solo alimentaba su panel
+de trazabilidad y no reenviaba a E2.
+
+Cada imagen viaja con un campo `camara` para que E2 sepa de cuál viene. El envío
+lleva comprobantes por vista: si se corta a mitad, al reintentar sube solo lo que
+faltaba y nunca registra la misma fruta dos veces.
+
+### Lo que hay que confirmar con la Estación 5
+
+Son dos preguntas concretas, y conviene hacerlas antes de la primera entrega real:
+
+1. **¿Su endpoint acepta tres imágenes para una misma fruta?** El contrato v3 se
+   probó con una. Si rechaza la segunda, el emisor falla nombrando la cámara y
+   diciendo exactamente esto; nada se pierde, pero el lote se detiene.
+2. **¿Reenvían las tres vistas a E2, o solo registran?** Si solo registran, E2 no
+   va a recibir nada y hay que acordar la ruta directa.
+
+El emisor acepta como acuse cualquier 200, 201 o 202. Si la respuesta trae
+`id_lote` o `id_fruta`, deben coincidir con lo enviado: un acuse que corresponde a
+otra fruta se rechaza en vez de darse por bueno.
+
+## 6. Comprobar que el paquete salió completo
+
+Revisa en `salidas_estacion2/` que cada manifiesto traiga `capture_complete: true`
+y las tres vistas. Con menos de tres, el emisor no lo sube: E5 solo recibe
+capturas completas, y una naranja a medio fotografiar es peor que una ausente.
+
+### Si en vez de E5 terminan entregando directo a E2
+
+Existe `src/send_e2.py --protocol grouped`, pero su transporte es una **carpeta
+compartida**: E1 escribe en `estacion2_inbox` y espera la respuesta de E2 en
+`estacion2_results`. Funciona en el mismo equipo. Sobre un recurso de red hay que
+comprobar antes que el reemplazo atómico aguante, porque si no E2 puede leer un
+archivo a medio escribir:
+
+```powershell
+.\.venv\Scripts\python.exe -B -m src.verificar_red --canal \\192.168.0.20\packia\canal
+```
 
 ---
 

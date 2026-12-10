@@ -53,14 +53,17 @@ class E5SenderTests(unittest.TestCase):
                     raise TimeoutError('respuesta E5 perdida')
                 return 201, {'estacion': 'E1', 'id_lote': 'L1', 'id_fruta': 'N001'}
 
-            def image_sender(url, lot, fruit, name, data, timeout):
+            def image_sender(url, lot, fruit, name, data, timeout, camera=None):
                 photos.append((lot, fruit, name, data))
                 if fail_image[0]:
                     fail_image[0] = False
                     raise TimeoutError('imagen E5 pendiente')
                 return 201, {'duplicado': True}
 
-            kwargs = {'json_sender': json_sender, 'image_sender': image_sender}
+            # 'mejor' mantiene esta prueba enfocada en el congelado del paquete
+            # entre reintentos; las tres vistas se cubren aparte.
+            kwargs = {'json_sender': json_sender, 'image_sender': image_sender,
+                      'views': 'mejor'}
             for _ in range(2):
                 with self.assertRaises(TimeoutError):
                     drain(root/'out', 'L1', 'http://localhost:8000', **kwargs)
@@ -74,7 +77,9 @@ class E5SenderTests(unittest.TestCase):
             self.assertEqual(photos[0], photos[1])
             records = list((root/'out'/'.e5_receipts').glob('*.json'))
             self.assertEqual(len(records), 1)
-            self.assertTrue(json.loads(records[0].read_text())['image_sent'])
+            vistas = json.loads(records[0].read_text())['vistas']
+            self.assertEqual(len(vistas), 1)
+            self.assertTrue(next(iter(vistas.values()))['enviada'])
 
     def test_incomplete_cycle_is_not_registered(self):
         with tempfile.TemporaryDirectory() as temporary:

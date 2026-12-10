@@ -117,15 +117,36 @@ ancho de banda USB insuficiente para tres flujos, flujo sin comprimir, fotograma
 negros por falta de luz, o ciclo que no cabe en 4 segundos. Si las tres cámaras no
 entran a 1280×720, baja la resolución y lo avisa en vez de seguir con dos.
 
-Para el transporte por la LAN, antes de intentar una entrega real:
+### Entrega: E1 → E5 (hub) → E2
+
+Las estaciones están unidas por un switch y la Estación 5 hace de hub: recibe y
+reparte. La captura y el envío corren en **procesos separados**, para que la
+captura nunca se quede esperando la red y pierda la ventana de 4 segundos.
 
 ```powershell
-.\.venv\Scripts\python.exe -B -m src.verificar_red --canal \\192.168.0.20\packia\canal --host 192.168.0.10:8000
+# Terminal 1: captura, escribe en salidas_estacion2/
+.\.venv\Scripts\python.exe -m src.paired_capture --timed-cycle --lot Prueba_001 --camera 0 --camera-2 1 --camera-3 2 --multi-fruta
+
+# Terminal 2: sube cada naranja completa a E5
+.\.venv\Scripts\python.exe -m src.send_e5 --watch --lot Prueba_001 --base-url http://192.168.0.10:8000 --vistas todas
 ```
 
-La entrega a E2 usa una carpeta de canal con escritura atómica; sobre un recurso
-de red el reemplazo atómico no está garantizado, así que se comprueba con datos
-del tamaño real en vez de suponerlo.
+`--vistas todas` sube **una foto por cámara**, cada una con el campo `camara` para
+que E2 las distinga. Antes el emisor subía solo la más nítida, suficiente cuando
+E5 solo alimentaba su panel de trazabilidad y no reenviaba a E2. Hay comprobantes
+por vista: un corte a mitad reintenta solo lo que faltaba y nunca registra la
+misma fruta dos veces. E5 confirma recepción (200, 201 o 202); no devuelve
+clasificación.
+
+Antes de la primera entrega real conviene comprobar el alcance:
+
+```powershell
+.\.venv\Scripts\python.exe -B -m src.verificar_red --host 192.168.0.10:8000
+```
+
+La ruta alternativa, entregar directo a E2, usa `src/send_e2.py --protocol grouped`
+sobre una carpeta compartida; ahí hay que verificar además que el reemplazo
+atómico aguante sobre el recurso de red (`--canal` de `verificar_red`).
 
 ### Si la fruta pasara sin detenerse
 
