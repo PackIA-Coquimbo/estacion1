@@ -184,19 +184,36 @@ def bandwidth_mbps(width, height, fourcc, fps):
 
 
 def measure_group(cv2, indices, width, height, api, force_mjpg, seconds=2.0,
-                  clock=None, warmup=0.5, fps=None):
+                  clock=None, warmup=0.5, fps=None, stagger=1.0, sleep=None,
+                  retries=2):
     """Abre todas a la vez y cuenta fotogramas reales de cada una."""
     from .camera_bringup import decode_fourcc, frame_is_black
     import time as _time
 
     clock = clock or _time.monotonic
+    sleep = sleep or _time.sleep
     captures = {}
     counts = {index: 0 for index in indices}
     formats = {}
     try:
-        for index in indices:
-            capture = cv2.VideoCapture(index, api)
-            if not capture.isOpened():
+        for position, index in enumerate(indices):
+            if position and stagger:
+                # DirectShow necesita tiempo entre aperturas: abrir dos seguidas
+                # falla aunque haya ancho de banda de sobra.
+                sleep(stagger)
+            capture = None
+            for attempt in range(retries + 1):
+                capture = cv2.VideoCapture(index, api)
+                if capture.isOpened():
+                    break
+                try:
+                    capture.release()
+                except Exception:
+                    pass
+                capture = None
+                if attempt < retries:
+                    sleep(stagger or 0.5)
+            if capture is None:
                 return {'abrieron': False, 'indice_fallido': index}
             if force_mjpg:
                 capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
@@ -240,7 +257,7 @@ def measure_group(cv2, indices, width, height, api, force_mjpg, seconds=2.0,
 
 
 def scan_group(cv2, indices, api, resolutions=GROUP_RESOLUTIONS, seconds=2.0,
-               min_fps=5.0, frame_rates=(None, 15, 10)):
+               min_fps=5.0, frame_rates=(None, 15), stagger=1.0):
     """Busca la mayor resolución donde las cámaras entreguen todas a la vez.
 
     Barre también la tasa de fotogramas: bajar los FPS reduce el ancho de banda
@@ -252,7 +269,7 @@ def scan_group(cv2, indices, api, resolutions=GROUP_RESOLUTIONS, seconds=2.0,
         for force_mjpg in (True, False):
           for rate in frame_rates:
             measured = measure_group(cv2, indices, width, height, api, force_mjpg,
-                                     seconds, fps=rate)
+                                     seconds, fps=rate, stagger=stagger)
             measured.update({'ancho': width, 'alto': height, 'mjpg': force_mjpg,
                              'fps_pedidos': rate})
             measured['suficiente'] = bool(
@@ -264,7 +281,7 @@ def scan_group(cv2, indices, api, resolutions=GROUP_RESOLUTIONS, seconds=2.0,
     return results
 
 
-def scan_pairs(cv2, indices, api, width=640, height=480, seconds=1.0):
+def scan_pairs(cv2, indices, api, width=640, height=480, seconds=1.0, stagger=1.0):
     """Qué cámaras pueden convivir de a dos.
 
     Si 1+3 funciona y 1+2 no, las dos que fallan comparten controlador USB y la
@@ -274,7 +291,7 @@ def scan_pairs(cv2, indices, api, width=640, height=480, seconds=1.0):
     for first_position, first in enumerate(indices):
         for second in indices[first_position + 1:]:
             measured = measure_group(cv2, [first, second], width, height, api,
-                                     True, seconds)
+                                     True, seconds, stagger=stagger)
             pairs[(first, second)] = bool(measured.get('todas_entregan'))
     return pairs
 
@@ -334,9 +351,25 @@ def group_advice(results, indices, min_fps) -> list:
             f"a {best['ancho']}×{best['alto']}, bajo el mínimo de {min_fps:g}. Con tan "
             'pocos fotogramas no hay de dónde elegir la mejor vista en 4 segundos.')
     else:
-        notes.append(
-            'En ninguna resolución entregan las tres a la vez, aunque funcionen por '
-            'separado. Eso es ancho de banda USB saturado.')
+        failed = [entry for entry in results if not entry.get('abrieron')]
+        if len(failed) == len(results):
+            index = failed[0].get('indice_fallido')
+            notes.append(
+                f'La cámara {index} NO ABRE cuando otra ya está abierta, y falla igual '
+                'en todas las resoluciones. Eso no es ancho de banda: si lo fuera, a '
+                '424×240 entraría. Es el driver negándose a abrir un segundo flujo.')
+            notes.append(
+                'Las causas habituales, en orden: dos cámaras idénticas en el mismo '
+                'hub que el driver no sabe separar; una cámara tomada por otra '
+                'aplicación (Cámara de Windows, Teams, Zoom, OBS); o un driver UVC '
+                'que solo admite un flujo activo por controlador.')
+            notes.append(
+                'Corre `--pares` para saber si el problema es una cámara concreta o '
+                'cualquier combinación de dos.')
+        else:
+            notes.append(
+                'En ninguna resolución entregan todas a la vez, aunque funcionen por '
+                'separado. Eso sí apunta a ancho de banda USB.')
     notes.append(
         'Qué hacer, en orden: reparte las cámaras entre controladores USB distintos '
         '(no en el mismo hub pasivo); usa un hub con alimentación propia; o conecta '

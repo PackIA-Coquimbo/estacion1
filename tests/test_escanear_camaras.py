@@ -187,7 +187,7 @@ class GroupBandwidthTests(unittest.TestCase):
             return _BandwidthCapture(index, max_pixels=848 * 480)
 
         results = scan_group(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW,
-                             seconds=0.05, min_fps=1.0)
+                             seconds=0.05, min_fps=1.0, stagger=0)
         good = [entry for entry in results if entry['suficiente']]
         self.assertTrue(good)
         self.assertEqual((good[0]['ancho'], good[0]['alto']), (848, 480))
@@ -199,7 +199,7 @@ class GroupBandwidthTests(unittest.TestCase):
             return _BandwidthCapture(index, max_pixels=640 * 480)
 
         results = scan_group(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW,
-                             seconds=0.05, min_fps=1.0)
+                             seconds=0.05, min_fps=1.0, stagger=0)
         notes = group_advice(results, [1, 2, 3], 1.0)
         joined = '\n'.join(notes)
         self.assertIn('--capture-width 640', joined)
@@ -212,10 +212,27 @@ class GroupBandwidthTests(unittest.TestCase):
             return _BandwidthCapture(index, max_pixels=0)
 
         results = scan_group(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW,
-                             seconds=0.05, min_fps=1.0)
+                             seconds=0.05, min_fps=1.0, stagger=0)
         notes = group_advice(results, [1, 2, 3], 1.0)
-        self.assertTrue(any('ancho de banda USB saturado' in note for note in notes))
+        # Abren pero no entregan: eso sí es ancho de banda.
+        self.assertTrue(any('ancho de banda USB' in note for note in notes))
         self.assertTrue(any('hub con alimentación propia' in note for note in notes))
+
+    def test_a_camera_that_never_opens_is_not_blamed_on_bandwidth(self):
+        """Si falla igual a 424x240, no es ancho de banda: es el driver."""
+        from src.escanear_camaras import group_advice, scan_group
+
+        class NeverOpens(FakeCapture):
+            def __init__(self, index):
+                super().__init__(opens=index != 2)
+
+        results = scan_group(FakeCv2(lambda index, api: NeverOpens(index)), [1, 2, 3],
+                             FakeCv2.CAP_DSHOW, seconds=0.01, min_fps=1.0, stagger=0)
+        notes = group_advice(results, [1, 2, 3], 1.0)
+        joined = '\n'.join(notes)
+        self.assertIn('NO ABRE', joined)
+        self.assertIn('no es ancho de banda', joined)
+        self.assertIn('--pares', joined)
 
     def test_every_capture_is_released_between_resolutions(self):
         from src.escanear_camaras import measure_group
@@ -228,7 +245,7 @@ class GroupBandwidthTests(unittest.TestCase):
             return capture
 
         measure_group(FakeCv2(behaviour), [1, 2], 1280, 720, FakeCv2.CAP_DSHOW,
-                      True, seconds=0.05)
+                      True, seconds=0.05, stagger=0)
         self.assertTrue(all(capture.released for capture in made))
 
 
@@ -295,7 +312,7 @@ class FormatNegotiationTests(unittest.TestCase):
 
         from src.escanear_camaras import measure_group
         measure_group(FakeCv2(behaviour), [1, 2], 640, 480, FakeCv2.CAP_DSHOW,
-                      True, seconds=0.01, warmup=0.0)
+                      True, seconds=0.01, warmup=0.0, stagger=0)
         first_read = order.index(('read', 1))
         second_open = order.index(('open', 2))
         self.assertLess(first_read, second_open,
@@ -311,7 +328,7 @@ class PairTests(unittest.TestCase):
             return _ConflictCapture(index, conflicts={1, 2})
 
         pairs = scan_pairs(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW,
-                           seconds=0.01)
+                           seconds=0.01, stagger=0)
         self.assertFalse(pairs[(1, 2)])
         self.assertTrue(pairs[(1, 3)])
         notes = pair_advice(pairs, [1, 2, 3])
@@ -325,7 +342,7 @@ class PairTests(unittest.TestCase):
         def behaviour(index, api):
             return _BandwidthCapture(index, max_pixels=1280 * 720)
 
-        pairs = scan_pairs(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW, seconds=0.01)
+        pairs = scan_pairs(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW, seconds=0.01, stagger=0)
         notes = pair_advice(pairs, [1, 2, 3])
         self.assertTrue(any('solo con las tres juntas' in note for note in notes))
 
@@ -335,7 +352,7 @@ class PairTests(unittest.TestCase):
         def behaviour(index, api):
             return _BandwidthCapture(index, max_pixels=0)
 
-        pairs = scan_pairs(FakeCv2(behaviour), [1, 2], FakeCv2.CAP_DSHOW, seconds=0.01)
+        pairs = scan_pairs(FakeCv2(behaviour), [1, 2], FakeCv2.CAP_DSHOW, seconds=0.01, stagger=0)
         notes = pair_advice(pairs, [1, 2])
         self.assertTrue(any('ni siquiera dos' in note for note in notes))
 
