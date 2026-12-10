@@ -461,3 +461,61 @@ class UsbSweepTests(unittest.TestCase):
         attempt(FakeCv2(behaviour), [1, 2], 0, 640, 480, True,
                 'abrir-todas-luego-leer', 0, sleep=lambda s: None)
         self.assertTrue(all(capture.released for capture in made))
+
+
+class FrameRateTests(unittest.TestCase):
+    """Bajar fps libera ancho de banda sin perder detalle de imagen."""
+
+    def test_the_requested_frame_rate_reaches_the_camera(self):
+        from src.diagnostico_usb import attempt
+
+        recorded = []
+
+        class Recording(FakeCapture):
+            def set(self, prop, value):
+                if prop == FakeCv2.CAP_PROP_FPS:
+                    recorded.append(value)
+                return super().set(prop, value)
+
+        attempt(FakeCv2(lambda index, api: Recording()), [1], 0, 640, 480, True,
+                'configurar-al-final', 0, sleep=lambda s: None, fps=15)
+        self.assertEqual(recorded, [15])
+
+    def test_no_frame_rate_leaves_the_camera_untouched(self):
+        from src.diagnostico_usb import attempt
+
+        recorded = []
+
+        class Recording(FakeCapture):
+            def set(self, prop, value):
+                if prop == FakeCv2.CAP_PROP_FPS:
+                    recorded.append(value)
+                return super().set(prop, value)
+
+        attempt(FakeCv2(lambda index, api: Recording()), [1], 0, 640, 480, True,
+                'configurar-al-final', 0, sleep=lambda s: None)
+        self.assertEqual(recorded, [])
+
+    def test_the_winning_frame_rate_is_reported_as_a_flag(self):
+        from src.diagnostico_usb import recipe, sweep
+
+        class NeedsLowRate(FakeCapture):
+            def __init__(self):
+                super().__init__()
+                self.rate = 30
+
+            def set(self, prop, value):
+                if prop == FakeCv2.CAP_PROP_FPS:
+                    self.rate = value
+                return super().set(prop, value)
+
+            def read(self):
+                if self.rate > 15:
+                    return False, None
+                return super().read()
+
+        rows = sweep(FakeCv2(lambda index, api: NeedsLowRate()), [1, 2],
+                     ['dshow'], [(640, 480)], [0], sleep=lambda s: None,
+                     frame_rates=(30, 15))
+        notes = recipe(rows, [1, 2])
+        self.assertTrue(any('--fps 15' in note for note in notes))
