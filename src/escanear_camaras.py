@@ -167,6 +167,126 @@ def advice(findings, wanted) -> list:
     return notes
 
 
+# Resoluciones a probar en grupo, de mayor a menor. Sin compresión, el ancho de
+# banda sube con el área: bajar de 1280x720 a 640x480 lo reduce a la cuarta parte.
+GROUP_RESOLUTIONS = ((1280, 720), (1024, 576), (848, 480), (800, 600),
+                     (640, 480), (640, 360), (424, 240))
+
+
+def bandwidth_mbps(width, height, fourcc, fps):
+    """Mbps que exige un flujo. YUY2 son 2 bytes por píxel, sin comprimir."""
+    if fourcc.upper() in ('MJPG', 'MPEG'):
+        # MJPG comprime ~10:1 en fotografía de objetos; estimación conservadora.
+        bytes_per_frame = width * height * 2 / 10
+    else:
+        bytes_per_frame = width * height * 2
+    return bytes_per_frame * fps * 8 / 1_000_000
+
+
+def measure_group(cv2, indices, width, height, api, force_mjpg, seconds=2.0,
+                  clock=None, warmup=0.5):
+    """Abre todas a la vez y cuenta fotogramas reales de cada una."""
+    from .camera_bringup import decode_fourcc, frame_is_black
+    import time as _time
+
+    clock = clock or _time.monotonic
+    captures = {}
+    counts = {index: 0 for index in indices}
+    formats = {}
+    try:
+        for index in indices:
+            capture = cv2.VideoCapture(index, api)
+            if not capture.isOpened():
+                return {'abrieron': False, 'indice_fallido': index}
+            if force_mjpg:
+                capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+            capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            captures[index] = capture
+        deadline = clock() + warmup
+        while clock() < deadline:           # descartar los primeros, suelen ser negros
+            for capture in captures.values():
+                capture.read()
+        started = clock()
+        while clock() - started < seconds:
+            for index, capture in captures.items():
+                ok, frame = capture.read()
+                if ok and frame is not None and not frame_is_black(frame):
+                    counts[index] += 1
+        elapsed = max(1e-6, clock() - started)
+        for index, capture in captures.items():
+            formats[index] = {
+                'ancho': round(capture.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                'alto': round(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                'fourcc': decode_fourcc(capture.get(cv2.CAP_PROP_FOURCC))}
+        return {'abrieron': True, 'fps': {index: round(counts[index] / elapsed, 1)
+                                          for index in indices},
+                'formatos': formats,
+                'todas_entregan': all(counts[index] for index in indices)}
+    finally:
+        for capture in captures.values():
+            try:
+                capture.release()
+            except Exception:
+                pass
+
+
+def scan_group(cv2, indices, api, resolutions=GROUP_RESOLUTIONS, seconds=2.0,
+               min_fps=5.0):
+    """Busca la mayor resolución donde las tres cámaras entreguen a la vez."""
+    results = []
+    for width, height in resolutions:
+        for force_mjpg in (True, False):
+            measured = measure_group(cv2, indices, width, height, api, force_mjpg, seconds)
+            measured.update({'ancho': width, 'alto': height, 'mjpg': force_mjpg})
+            measured['suficiente'] = bool(
+                measured.get('todas_entregan')
+                and min(measured.get('fps', {0: 0}).values()) >= min_fps)
+            results.append(measured)
+            if measured['suficiente']:
+                return results           # la primera que sirve es la mayor
+    return results
+
+
+def group_advice(results, indices, min_fps) -> list:
+    good = [entry for entry in results if entry.get('suficiente')]
+    notes = []
+    if good:
+        best = good[0]
+        formato = next(iter(best['formatos'].values()))['fourcc'] or '?'
+        notes.append(
+            f"Las {len(indices)} cámaras entregan juntas a {best['ancho']}×{best['alto']} "
+            f"({formato}), a {min(best['fps'].values()):.0f} fps la más lenta.")
+        flag = '' if best['mjpg'] else ' --sin-mjpg'
+        notes.append(
+            'Pásale esto a la estación: --capture-width '
+            f"{best['ancho']} --capture-height {best['alto']}{flag}")
+        if best['ancho'] < 1280:
+            notes.append(
+                'No alcanzó 1280×720 con las tres juntas. Es ancho de banda USB: si '
+                'necesitas más resolución, reparte las cámaras entre controladores '
+                'distintos (puertos en lados opuestos del equipo, o un hub con '
+                'alimentación propia).')
+        return notes
+    delivered = [entry for entry in results if entry.get('todas_entregan')]
+    if delivered:
+        best = max(delivered, key=lambda entry: min(entry['fps'].values()))
+        notes.append(
+            f"Las cámaras entregan juntas pero muy lento: {min(best['fps'].values()):.1f} fps "
+            f"a {best['ancho']}×{best['alto']}, bajo el mínimo de {min_fps:g}. Con tan "
+            'pocos fotogramas no hay de dónde elegir la mejor vista en 4 segundos.')
+    else:
+        notes.append(
+            'En ninguna resolución entregan las tres a la vez, aunque funcionen por '
+            'separado. Eso es ancho de banda USB saturado.')
+    notes.append(
+        'Qué hacer, en orden: reparte las cámaras entre controladores USB distintos '
+        '(no en el mismo hub pasivo); usa un hub con alimentación propia; o conecta '
+        'una por USB 3.0 si el equipo lo tiene. Como último recurso, baja a dos '
+        'cámaras y acuérdalo con E2.')
+    return notes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--hasta', type=int, default=5,
@@ -177,11 +297,52 @@ def main():
     parser.add_argument('--alto', type=int, default=720)
     parser.add_argument('--camaras', type=int, default=3,
                         help='Cuántas cámaras necesita la estación')
+    parser.add_argument('--grupo', default=None,
+                        help='Índices separados por coma (ej. 1,2,3) para probarlas '
+                             'TODAS A LA VEZ y encontrar hasta dónde aguanta el USB')
+    parser.add_argument('--backend', default='dshow',
+                        help='Backend para la prueba en grupo')
+    parser.add_argument('--segundos', type=float, default=2.0,
+                        help='Duración de la medición por resolución')
+    parser.add_argument('--min-fps', type=float, default=5.0,
+                        help='FPS mínimos por cámara para dar una resolución por buena')
     parser.add_argument('--informe', type=Path, default=None)
     args = parser.parse_args()
 
     import cv2
     quiet(cv2)
+
+    if args.grupo:
+        indices = [int(value) for value in args.grupo.split(',') if value.strip()]
+        api = backend_ids(cv2)[args.backend]
+        print(f'Probando los índices {indices} TODOS A LA VEZ, bajando resolución '
+              'hasta que entren.\n')
+        results = scan_group(cv2, indices, api, seconds=args.segundos,
+                             min_fps=args.min_fps)
+        for entry in results:
+            label = f"{entry['ancho']}×{entry['alto']} {'MJPG' if entry['mjpg'] else 'sin MJPG'}"
+            if not entry.get('abrieron'):
+                print(f"  {label}: no abrió la cámara {entry.get('indice_fallido')}")
+            elif entry.get('todas_entregan'):
+                formato = next(iter(entry['formatos'].values()))['fourcc'] or '?'
+                fps = ', '.join(f'{index}:{value}' for index, value in entry['fps'].items())
+                mark = 'OK ' if entry['suficiente'] else 'LENTO'
+                print(f'  {mark} {label} → {formato}, fps {fps}')
+            else:
+                sin = [str(index) for index, value in entry.get('fps', {}).items() if not value]
+                print(f"  {label}: sin fotogramas en {', '.join(sin) or 'alguna cámara'}")
+        print()
+        notes = group_advice(results, indices, args.min_fps)
+        for note in notes:
+            print(f'- {note}')
+        if args.informe:
+            args.informe.parent.mkdir(parents=True, exist_ok=True)
+            args.informe.write_text(json.dumps(
+                {'grupo': indices, 'resultados': results, 'observaciones': notes},
+                ensure_ascii=False, indent=2, default=str), encoding='utf-8')
+            print(f'\nInforme guardado en {args.informe}')
+        return 0 if any(entry.get('suficiente') for entry in results) else 1
+
     indices = args.indices if args.indices else list(range(args.hasta + 1))
     print(f'Probando los índices {indices} de a uno, con cada backend. '
           'Esto tarda: cada combinación que falla espera su tiempo.\n')

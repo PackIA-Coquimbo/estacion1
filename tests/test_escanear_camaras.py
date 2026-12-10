@@ -156,3 +156,122 @@ class AdviceTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GroupBandwidthTests(unittest.TestCase):
+    """Tres cámaras sin compresión saturan un controlador USB 2.0."""
+
+    def group_cv2(self, limit_pixels):
+        """Simula ancho de banda: sobre cierto total de píxeles, nadie entrega."""
+        opened = {'total': 0}
+
+        def behaviour(index, api):
+            capture = FakeCapture()
+            capture._index = index
+            capture._limit = limit_pixels
+            capture._opened = opened
+            return capture
+
+        class Limited(FakeCapture):
+            pass
+
+        cv2 = FakeCv2(behaviour)
+        return cv2
+
+    def test_the_highest_working_resolution_is_chosen(self):
+        from src.escanear_camaras import scan_group
+
+        # Solo entregan a 848x480 o menos.
+        def behaviour(index, api):
+            return _BandwidthCapture(index, max_pixels=848 * 480)
+
+        results = scan_group(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW,
+                             seconds=0.05, min_fps=1.0)
+        good = [entry for entry in results if entry['suficiente']]
+        self.assertTrue(good)
+        self.assertEqual((good[0]['ancho'], good[0]['alto']), (848, 480))
+
+    def test_advice_names_the_flags_to_pass_to_the_station(self):
+        from src.escanear_camaras import group_advice, scan_group
+
+        def behaviour(index, api):
+            return _BandwidthCapture(index, max_pixels=640 * 480)
+
+        results = scan_group(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW,
+                             seconds=0.05, min_fps=1.0)
+        notes = group_advice(results, [1, 2, 3], 1.0)
+        joined = '\n'.join(notes)
+        self.assertIn('--capture-width 640', joined)
+        self.assertIn('controladores', joined)
+
+    def test_when_nothing_fits_the_advice_is_about_usb_not_the_model(self):
+        from src.escanear_camaras import group_advice, scan_group
+
+        def behaviour(index, api):
+            return _BandwidthCapture(index, max_pixels=0)
+
+        results = scan_group(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW,
+                             seconds=0.05, min_fps=1.0)
+        notes = group_advice(results, [1, 2, 3], 1.0)
+        self.assertTrue(any('ancho de banda USB saturado' in note for note in notes))
+        self.assertTrue(any('hub con alimentación propia' in note for note in notes))
+
+    def test_every_capture_is_released_between_resolutions(self):
+        from src.escanear_camaras import measure_group
+
+        made = []
+
+        def behaviour(index, api):
+            capture = _BandwidthCapture(index, max_pixels=0)
+            made.append(capture)
+            return capture
+
+        measure_group(FakeCv2(behaviour), [1, 2], 1280, 720, FakeCv2.CAP_DSHOW,
+                      True, seconds=0.05)
+        self.assertTrue(all(capture.released for capture in made))
+
+
+class BandwidthEstimateTests(unittest.TestCase):
+    def test_uncompressed_needs_far_more_than_compressed(self):
+        from src.escanear_camaras import bandwidth_mbps
+
+        raw = bandwidth_mbps(1280, 720, 'YUY2', 30)
+        compressed = bandwidth_mbps(1280, 720, 'MJPG', 30)
+        self.assertGreater(raw, 400)          # satura USB 2.0 con una sola cámara
+        self.assertLess(compressed, raw / 5)
+
+    def test_halving_each_side_quarters_the_bandwidth(self):
+        from src.escanear_camaras import bandwidth_mbps
+
+        self.assertAlmostEqual(bandwidth_mbps(1280, 720, 'YUY2', 30) / 4,
+                               bandwidth_mbps(640, 360, 'YUY2', 30), places=3)
+
+
+class _BandwidthCapture(FakeCapture):
+    """Entrega solo si la resolución pedida cabe en el presupuesto simulado."""
+
+    def __init__(self, index, max_pixels):
+        super().__init__()
+        self.index = index
+        self.max_pixels = max_pixels
+        self.width = 1280
+        self.height = 720
+
+    def set(self, prop, value):
+        if prop == FakeCv2.CAP_PROP_FRAME_WIDTH:
+            self.width = value
+        elif prop == FakeCv2.CAP_PROP_FRAME_HEIGHT:
+            self.height = value
+        return super().set(prop, value)
+
+    def get(self, prop):
+        if prop == FakeCv2.CAP_PROP_FRAME_WIDTH:
+            return self.width
+        if prop == FakeCv2.CAP_PROP_FRAME_HEIGHT:
+            return self.height
+        return super().get(prop)
+
+    def read(self):
+        if self.width * self.height > self.max_pixels:
+            return False, None
+        return True, np.full((self.height, self.width, 3), 120, dtype=np.uint8)
