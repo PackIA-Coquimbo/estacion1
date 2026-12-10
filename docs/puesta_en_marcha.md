@@ -9,28 +9,55 @@ de cada una de las tres cámaras y entregar la mejor de cada una.
 
 ---
 
+## 0. Cómo ejecutar
+
+El intérprete del proyecto está en `..\.venv_revision\Scripts\python.exe`, una
+ruta **relativa**: solo funciona si la consola está parada en la carpeta del
+proyecto. Para evitar ese tropiezo hay lanzadores `.bat` que se ubican solos:
+
+```
+escanear_camaras.bat --hasta 5
+preparar_estacion.bat --camera 1 --camera-2 2 --camera-3 3 --ciclos 0
+verificar_red.bat --host 192.168.0.10:8000
+```
+
+Se pueden ejecutar desde cualquier carpeta o con doble clic. Si prefieres la
+consola, primero `cd` a la carpeta del proyecto:
+
+```powershell
+cd "C:\Users\javic\Desktop\CámaraIA\estacion1"
+..\.venv_revision\Scripts\python.exe -B -m src.escanear_camaras --hasta 5
+```
+
 ## 1. Identificar los índices de las cámaras
 
 Los índices de Windows cambian al reconectar, y **la webcam integrada del notebook
-ocupa uno**, normalmente el `0`. Así que las tres cámaras de la pista suelen ser
-`1`, `2` y `3`, no `0`, `1` y `2`.
+ocupa uno**. Cuando una cámara no entrega imagen, OpenCV dice siempre lo mismo
+(`can't grab frame`) para causas muy distintas, así que primero hay que separarlas:
 
-```powershell
-..\.venv_revision\Scripts\python.exe -B -m src.probe_cameras 0 1 2 3
+```
+escanear_camaras.bat --hasta 5 --informe logs/escaneo.json
 ```
 
-Eso lista índices y resolución, pero no dice cuál es cuál. Para eso, el ensayo
-guarda una foto de cada cámara en `logs/muestras`:
+Prueba cada índice **de a uno** —sin competencia por el USB— con DirectShow, MSMF
+y automático, con y sin MJPG. Por cada índice dice una de estas:
 
-```powershell
-..\.venv_revision\Scripts\python.exe -B -m src.preparar_estacion --camera 1 --camera-2 2 --camera-3 3 --ciclos 0
-```
+| Resultado | Qué significa |
+|---|---|
+| `SIRVE con dshow+mjpg` | Esa cámara está bien con ese backend |
+| `abre pero NO entrega fotogramas` | Ese índice no es una cámara real; MSMF abre dispositivos fantasma |
+| `entrega solo fotogramas NEGROS` | Tapa puesta, falta de luz, o la toma otra aplicación |
+| `no abre con ningún backend` | No hay nada en ese índice |
 
-Abre las fotos: la que vea la sala en vez de la pista es la del notebook, y ese
-índice no va en la estación. Anota qué índice corresponde a qué posición física
-(izquierda, centro, derecha) **antes** de seguir: si los confundes, las vistas
-quedan etiquetadas con la cámara equivocada y E2 recibe datos cruzados sin que
-nada falle visiblemente.
+Termina indicando qué pasarle a la estación, por ejemplo `--backend dshow
+--sin-mjpg`. Si una cámara funciona sola pero las tres juntas no, eso es ancho de
+banda USB y se ve en el paso siguiente.
+
+Después, para confirmar cuál índice es cuál posición física, el ensayo guarda una
+foto de cada cámara en `logs/muestras`: la que vea la sala en vez de la pista es la
+del notebook. Anótalo antes de seguir — si los confundes, las vistas quedan
+etiquetadas con la cámara equivocada y E2 recibe datos cruzados sin que nada falle
+visiblemente.
 
 ## 2. Ensayo completo de la estación
 
