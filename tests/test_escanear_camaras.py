@@ -519,3 +519,74 @@ class FrameRateTests(unittest.TestCase):
                      frame_rates=(30, 15))
         notes = recipe(rows, [1, 2])
         self.assertTrue(any('--fps 15' in note for note in notes))
+
+
+class SequentialCaptureTests(unittest.TestCase):
+    """Una sola cámara abierta a la vez: lo que este equipo sí puede hacer."""
+
+    def test_each_camera_is_released_before_the_next_opens(self):
+        from src.captura_secuencial import capture_round
+
+        order = []
+
+        class Tracked(FakeCapture):
+            def __init__(self, index):
+                super().__init__()
+                self.index = index
+                order.append(('open', index))
+
+            def release(self):
+                order.append(('release', self.index))
+                super().release()
+
+        capture_round(FakeCv2(lambda index, api: Tracked(index)), [1, 2, 3],
+                      FakeCv2.CAP_DSHOW, 640, 480, None, True, frames=1,
+                      settle=0, sleep=lambda s: None)
+        self.assertEqual(order, [('open', 1), ('release', 1),
+                                 ('open', 2), ('release', 2),
+                                 ('open', 3), ('release', 3)])
+
+    def test_all_three_deliver_when_opened_one_at_a_time(self):
+        from src.captura_secuencial import capture_round, verdict
+
+        result = capture_round(FakeCv2(lambda index, api: FakeCapture()), [1, 2, 3],
+                               FakeCv2.CAP_DSHOW, 640, 480, None, True, frames=2,
+                               settle=0, sleep=lambda s: None)
+        ok, notes = verdict(result, [1, 2, 3])
+        self.assertTrue(ok)
+        self.assertTrue(any('de a una' in note for note in notes))
+
+    def test_the_views_are_not_simultaneous_and_that_is_stated(self):
+        from src.captura_secuencial import capture_round, verdict
+
+        result = capture_round(FakeCv2(lambda index, api: FakeCapture()), [1, 2, 3],
+                               FakeCv2.CAP_DSHOW, 640, 480, None, True, frames=2,
+                               settle=0, sleep=lambda s: None)
+        _, notes = verdict(result, [1, 2, 3])
+        self.assertTrue(any('mismo instante' in note for note in notes))
+
+    def test_going_over_the_budget_names_the_slowest_camera(self):
+        from src.captura_secuencial import verdict
+
+        result = {'segundos_total': 6.2, 'camaras': [
+            {'indice': 1, 'fotogramas': 3, 'segundos_total': 1.0, 'segundos_abrir': 0.5},
+            {'indice': 2, 'fotogramas': 3, 'segundos_total': 4.2, 'segundos_abrir': 3.9},
+            {'indice': 3, 'fotogramas': 3, 'segundos_total': 1.0, 'segundos_abrir': 0.5}]}
+        ok, notes = verdict(result, [1, 2, 3])
+        self.assertFalse(ok)
+        joined = '\n'.join(notes)
+        self.assertIn('cámara 2', joined)
+        self.assertIn('4 s', joined.replace('4.0 s', '4 s'))
+
+    def test_a_camera_that_fails_alone_is_not_blamed_on_simultaneity(self):
+        from src.captura_secuencial import capture_round, verdict
+
+        def behaviour(index, api):
+            return FakeCapture(delivers=index != 3)
+
+        result = capture_round(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW,
+                               640, 480, None, True, frames=1, settle=0,
+                               sleep=lambda s: None)
+        ok, notes = verdict(result, [1, 2, 3])
+        self.assertFalse(ok)
+        self.assertTrue(any('no es la simultaneidad' in note for note in notes))
