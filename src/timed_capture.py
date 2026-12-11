@@ -56,8 +56,19 @@ class DuplicateFruitError(RuntimeError):
 class CycleRunner:
     def __init__(self, detector, configs, output, evidence, model_version='unknown', settings=None,
                  references=None, clock=time.monotonic, writer=None, requests=None):
-        if set(configs) != set(CAMERAS):
-            raise ValueError('El ciclo exige tres cámaras diferentes')
+        # El contrato con E2 son tres vistas, pero exigirlas para ARRANCAR deja la
+        # estación inutilizable cuando una cámara no responde. Se admite un
+        # subconjunto: el paquete queda marcado incompleto, que es lo honesto, y
+        # el resto del flujo se puede probar igual.
+        unknown = set(configs) - set(CAMERAS)
+        if unknown or not configs:
+            raise ValueError(f'Cámaras desconocidas en el ciclo: {sorted(unknown)}'
+                             if unknown else 'El ciclo requiere al menos una cámara')
+        self.cameras = tuple(camera for camera in CAMERAS if camera in configs)
+        if len(self.cameras) < len(CAMERAS):
+            faltan = [camera for camera in CAMERAS if camera not in configs]
+            print(f'ADVERTENCIA: el ciclo corre sin {", ".join(faltan)}. Cada captura '
+                  'va a quedar con capture_complete=false y E2 no la va a aceptar.')
         self.clock, self.configs = clock, configs
         self.output, self.evidence, self.model_version = Path(output), Path(evidence), model_version
         self.settings = settings or CycleSettings()
@@ -114,7 +125,8 @@ class CycleRunner:
                 self.reported_errors.add((camera, reason))
         if cycle.state == 'CAPTURING':
             # Missing cameras get first chance; one outstanding job per camera.
-            order = sorted(CAMERAS, key=lambda c: (bool(cycle.candidates[c]), cycle.counts[c]))
+            order = sorted(self.cameras,
+                           key=lambda c: (bool(cycle.candidates[c]), cycle.counts[c]))
             for camera in order:
                 frame = frames.get(camera)
                 if frame is None:
@@ -206,8 +218,9 @@ def camera_ready(frame, now):
             and float(np.mean(frame.pixels[::32, ::32])) > 5)
 
 
-def cameras_ready(frames, now):
-    return all(camera_ready(frames.get(camera), now) for camera in CAMERAS)
+def cameras_ready(frames, now, cameras=CAMERAS):
+    """Listas las cámaras activas; con menos de tres, solo esas."""
+    return all(camera_ready(frames.get(camera), now) for camera in cameras)
 
 
 def status_panel(lot, fruit, state, remaining, ready_count, incomplete_count, cameras_ok,
@@ -263,6 +276,8 @@ def run(args, configs, references):
 def replay(args, runner):
     sources = {}
     for camera, path in zip(CAMERAS, (args.image, args.image_2, args.image_3)):
+        if path is None or camera not in runner.cameras:
+            continue
         with Image.open(path) as image:
             sources[camera] = image.convert('RGB')
     if runner.requests is None:
@@ -288,9 +303,16 @@ def live(args, runner):
     from .paired_capture import _fit_preview
     sources = {}
     try:
+        api = getattr(args, 'backend', None)
+        force_mjpg = getattr(args, 'force_mjpg', True)
         for camera, index in zip(CAMERAS, (args.camera, args.camera_2, args.camera_3)):
+            # Solo las cámaras que el ciclo tiene activas: con --camera-3 sin
+            # valor, abrir a ciegas reventaba antes de llegar al primer ciclo.
+            if index is None or camera not in runner.cameras:
+                continue
             sources[camera] = LatestCamera(lambda i=index: open_camera(
-                                    'opencv', i, args.capture_width, args.capture_height)).start()
+                                    'opencv', i, args.capture_width, args.capture_height,
+                                    None, api, force_mjpg)).start()
             ready_by = time.monotonic() + 10.
             while time.monotonic() < ready_by:
                 frame, error = sources[camera].snapshot()
@@ -315,7 +337,8 @@ def live(args, runner):
                 if frame is not None:
                     frames[camera] = frame
                 errors[camera] = error
-            runner.allow_requests = cameras_ready(frames, runner.clock()) and not any(errors.values())
+            runner.allow_requests = (cameras_ready(frames, runner.clock(), runner.cameras)
+                                     and not any(errors.values()))
             runner.poll(frames, errors)
             cycle = runner.cycle
             if cycle and runner.requests is not None:

@@ -212,3 +212,68 @@ class CycleTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TwoCameraCycleTests(unittest.TestCase):
+    """La estación debe poder correr con menos de tres cámaras."""
+
+    def runner_with(self, cameras, temporary):
+        from src.timed_capture import CycleRunner
+
+        configs = {camera: CONFIGS[camera] for camera in cameras}
+        return CycleRunner(lambda *a, **k: None, configs,
+                           Path(temporary) / 'out', Path(temporary) / 'ev',
+                           writer=lambda data: {'capture_complete': False})
+
+    def test_a_two_camera_cycle_starts(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temporary:
+            runner = self.runner_with(('camara_0', 'camara_1'), temporary)
+            try:
+                self.assertEqual(runner.cameras, ('camara_0', 'camara_1'))
+            finally:
+                runner.close()
+
+    def test_three_cameras_remain_the_normal_case(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temporary:
+            runner = self.runner_with(CAMERAS, temporary)
+            try:
+                self.assertEqual(runner.cameras, tuple(CAMERAS))
+            finally:
+                runner.close()
+
+    def test_an_unknown_camera_name_is_still_rejected(self):
+        import tempfile
+
+        from src.timed_capture import CycleRunner
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(ValueError, 'desconocidas'):
+                CycleRunner(lambda *a, **k: None,
+                            {'camara_9': CONFIGS['camara_0']},
+                            Path(temporary) / 'out', Path(temporary) / 'ev',
+                            writer=lambda data: {})
+
+    def test_no_cameras_at_all_is_rejected(self):
+        import tempfile
+
+        from src.timed_capture import CycleRunner
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(ValueError, 'al menos una'):
+                CycleRunner(lambda *a, **k: None, {},
+                            Path(temporary) / 'out', Path(temporary) / 'ev',
+                            writer=lambda data: {})
+
+    def test_readiness_only_waits_for_the_active_cameras(self):
+        """Con dos cámaras, esperar la tercera dejaría el ciclo sin arrancar nunca."""
+        from src.timed_capture import Frame, cameras_ready
+
+        import numpy as np
+        pixels = np.full((64, 64, 3), 120, dtype=np.uint8)
+        frames = {'camara_0': Frame(1, 10.0, pixels), 'camara_1': Frame(1, 10.0, pixels)}
+        self.assertTrue(cameras_ready(frames, 10.1, ('camara_0', 'camara_1')))
+        self.assertFalse(cameras_ready(frames, 10.1, CAMERAS))
