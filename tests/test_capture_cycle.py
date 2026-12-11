@@ -310,3 +310,33 @@ class StartupBrightnessTests(unittest.TestCase):
         dim = self.frame(3)
         self.assertFalse(camera_ready(dim, 10.0))
         self.assertTrue(camera_ready(dim, 10.0, min_brightness=1.0))
+
+
+class PreviewLayoutTests(unittest.TestCase):
+    """El panel sigue al número de cámaras activas."""
+
+    def test_the_panel_matches_the_width_of_two_tiles(self):
+        from src.timed_capture import status_panel
+
+        panel = status_panel('L', 'F', 'IDLE', 0, 0, 0, True, width=800,
+                             camera_count=2)
+        self.assertEqual(panel.shape[1], 800)
+
+    def test_the_waiting_message_names_the_real_camera_count(self):
+        import cv2
+        import numpy as np
+        from src.timed_capture import status_panel
+
+        # Se compara el panel con dos cámaras contra el de tres: deben diferir.
+        two = status_panel('L', 'F', 'IDLE', 0, 0, 0, False, width=800, camera_count=2)
+        three = status_panel('L', 'F', 'IDLE', 0, 0, 0, False, width=800, camera_count=3)
+        self.assertFalse(np.array_equal(two, three))
+
+    def test_text_stays_inside_a_narrow_panel(self):
+        import numpy as np
+        from src.timed_capture import status_panel
+
+        panel = status_panel('L', 'F', 'IDLE', 0, 7, 2, True, width=800,
+                             camera_count=2)
+        # La última columna no debe quedar pintada: indicaría texto cortado.
+        self.assertTrue(np.array_equal(panel[:, -1], panel[:, -2]))

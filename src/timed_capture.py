@@ -245,11 +245,15 @@ def cameras_ready(frames, now, cameras=CAMERAS, min_brightness=STARTUP_BRIGHTNES
 
 
 def status_panel(lot, fruit, state, remaining, ready_count, incomplete_count, cameras_ok,
-                 manual=True):
-    """Compact operator summary below the three untouched camera previews."""
+                 manual=True, width=1200, camera_count=3):
+    """Compact operator summary below the camera previews.
+
+    El ancho sigue al número de cámaras activas: con dos, un panel de tres deja
+    un hueco negro y texto fuera de pantalla.
+    """
     import cv2
     import numpy as np
-    panel = np.full((92, 1200, 3), (31, 43, 38), dtype=np.uint8)
+    panel = np.full((92, width, 3), (31, 43, 38), dtype=np.uint8)
     cv2.putText(panel, f'LOTE {lot[:22]}   FRUTA {fruit[:22]}', (14, 29),
                 cv2.FONT_HERSHEY_SIMPLEX, .62, (255, 255, 255), 2)
     if state in ACTIVE:
@@ -264,12 +268,15 @@ def status_panel(lot, fruit, state, remaining, ready_count, incomplete_count, ca
         message, color = ('CAMARAS LISTAS  |  C: iniciar ciclo' if manual else
                           'CAMARAS LISTAS  |  Esperando evento'), (100, 235, 130)
     else:
-        message, color = 'ESPERANDO TRES CAMARAS CON IMAGEN', (90, 170, 255)
+        message, color = (f'ESPERANDO {camera_count} CAMARAS CON IMAGEN', (90, 170, 255))
     cv2.putText(panel, message, (14, 66), cv2.FONT_HERSHEY_SIMPLEX, .62, color, 2)
-    cv2.putText(panel, f'Esta sesion: {ready_count} listas  |  {incomplete_count} incompletas',
-                (790, 28), cv2.FONT_HERSHEY_SIMPLEX, .48, (255, 255, 255), 1)
-    cv2.putText(panel, 'Q: salir', (1090, 66), cv2.FONT_HERSHEY_SIMPLEX, .46,
-                (255, 255, 255), 1)
+    summary = f'Esta sesion: {ready_count} listas  |  {incomplete_count} incompletas'
+    (summary_width, _), _ = cv2.getTextSize(summary, cv2.FONT_HERSHEY_SIMPLEX, .48, 1)
+    cv2.putText(panel, summary, (max(14, width - summary_width - 14), 28),
+                cv2.FONT_HERSHEY_SIMPLEX, .48, (255, 255, 255), 1)
+    (quit_width, _), _ = cv2.getTextSize('Q: salir', cv2.FONT_HERSHEY_SIMPLEX, .46, 1)
+    cv2.putText(panel, 'Q: salir', (max(14, width - quit_width - 14), 66),
+                cv2.FONT_HERSHEY_SIMPLEX, .46, (255, 255, 255), 1)
     return panel
 
 
@@ -377,7 +384,9 @@ def live(args, runner):
                 print(f'{fruit}: {state} | {cycle.result or cycle.reasons}')
                 announced = identity
             tiles = []
-            for number, camera in enumerate(CAMERAS, 1):
+            # Solo las cámaras activas: un panel negro de una cámara que no existe
+            # ocupa espacio y hace creer que falta algo por resolver.
+            for number, camera in enumerate(runner.cameras, 1):
                 if camera in frames:
                     image = frame_to_image(frames[camera].pixels)
                     image = rotate_image(image, runner.configs[camera].rotation)
@@ -385,7 +394,10 @@ def live(args, runner):
                     tile, _ = _fit_preview(pixels, 400, 280)
                 else:
                     tile = np.zeros((280, 400, 3), np.uint8)
-                available = camera_ready(frames.get(camera), runner.clock()) and not errors[camera]
+                available = (camera_ready(frames.get(camera), runner.clock(),
+                                          getattr(args, 'brillo_arranque',
+                                                  STARTUP_BRIGHTNESS))
+                             and not errors.get(camera))
                 label = f'Camara {number}: ' + ('LISTA' if available else 'SIN IMAGEN')
                 cv2.rectangle(tile, (0, 0), (400, 34), (31, 43, 38), -1)
                 cv2.putText(tile, label, (10, 25), cv2.FONT_HERSHEY_SIMPLEX, .55,
@@ -398,9 +410,11 @@ def live(args, runner):
             remaining = max(0., cycle.deadline-runner.clock()) if cycle and state in ACTIVE else 0.
             panel = status_panel(args.lot, fruit, state, remaining, runner.ready_count,
                                  runner.incomplete_count, runner.allow_requests,
-                                 manual=runner.requests is None)
+                                 manual=runner.requests is None,
+                                 width=display.shape[1],
+                                 camera_count=len(runner.cameras))
             display = cv2.vconcat((display, panel))
-            cv2.imshow('PackIA - Ciclo de tres camaras', display)
+            cv2.imshow(f'PackIA - Ciclo de {len(runner.cameras)} camaras', display)
             key = cv2.waitKey(15) & 0xff
             if key in (ord('q'), 27) or cv2.getWindowProperty('PackIA - Ciclo de tres camaras', cv2.WND_PROP_VISIBLE) < 1:
                 return 0
