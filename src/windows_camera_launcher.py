@@ -126,14 +126,22 @@ def main(argv: list[str] | None = None) -> int:
                         help="Cantidad de cámaras USB a usar (por defecto 3)")
     parser.add_argument("--collect-training", action="store_true",
                         help="Iniciar en modo recolección de ejemplos para entrenamiento")
-    parser.add_argument('--timed-cycle', action='store_true', help='Ciclo de tres cámaras de cuatro segundos')
+    parser.add_argument('--timed-cycle', action='store_true',
+                        help='Ciclo de cuatro segundos con las cámaras configuradas')
     parser.add_argument("--choose-cameras", action="store_true",
                         help="Elegir manualmente el orden de los índices aunque haya exactamente 3 cámaras")
     parser.add_argument("--preview", action="store_true",
                         help="Mostrar una vista rápida con el índice de cada cámara antes de seleccionar")
     args, extra_args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
-    if args.timed_cycle and (args.cameras != 3 or args.collect_training):
-        parser.error('El ciclo requiere --cameras 3 y no se combina con recolección')
+    if args.timed_cycle and args.collect_training:
+        parser.error('El ciclo no se combina con la recolección de ejemplos')
+    if args.timed_cycle and args.cameras < 3:
+        # Dos cámaras es una configuración válida: el contrato con E2 define
+        # tres vistas, pero impedir el arranque deja la estación inutilizable
+        # cuando el equipo no admite la tercera.
+        print(f'Estación configurada con {args.cameras} cámaras. El contrato con E2 '
+              f'define tres vistas: pide a esa estación --expected-photos '
+              f'{args.cameras} antes de entregar en producción.')
 
     try:
         cameras = discover_cameras()

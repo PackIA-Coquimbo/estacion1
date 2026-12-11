@@ -106,3 +106,49 @@ class CameraLauncherTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TwoCameraLauncherTests(unittest.TestCase):
+    """El lanzador debe poder arrancar el ciclo con dos cámaras."""
+
+    def run_launcher(self, argv, detected):
+        commands = []
+
+        def fake_call(command, *a, **k):
+            commands.append(command)
+            return 0
+
+        with patch('src.windows_camera_launcher.discover_cameras', lambda: detected), \
+             patch('src.windows_camera_launcher.subprocess.call', fake_call), \
+             patch('builtins.input', lambda *_: ''), \
+             redirect_stdout(io.StringIO()):
+            code = main(argv)
+        return code, commands
+
+    def test_the_cycle_starts_with_two_cameras(self):
+        """Antes abortaba con «El ciclo requiere --cameras 3»."""
+        code, commands = self.run_launcher(
+            ['--timed-cycle', '--cameras', '2'], [(0, 'Webcam'), (1, 'Webcam')])
+        self.assertEqual(code, 0)
+        self.assertIn('--timed-cycle', commands[0])
+        self.assertIn('--camera-2', commands[0])
+        self.assertNotIn('--camera-3', commands[0])
+
+    def test_three_cameras_remain_the_default(self):
+        code, commands = self.run_launcher(
+            ['--timed-cycle'], [(0, 'A'), (1, 'B'), (2, 'C')])
+        self.assertEqual(code, 0)
+        self.assertIn('--camera-3', commands[0])
+
+    def test_the_cycle_still_refuses_training_collection(self):
+        with self.assertRaises(SystemExit), redirect_stdout(io.StringIO()):
+            main(['--timed-cycle', '--collect-training'])
+
+    def test_extra_arguments_reach_the_station(self):
+        """--multi-fruta y los ajustes de cámara tienen que pasar de largo."""
+        code, commands = self.run_launcher(
+            ['--timed-cycle', '--cameras', '2', '--multi-fruta', '--sin-autofoco'],
+            [(0, 'A'), (1, 'B')])
+        self.assertEqual(code, 0)
+        self.assertIn('--multi-fruta', commands[0])
+        self.assertIn('--sin-autofoco', commands[0])

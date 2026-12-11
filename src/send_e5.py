@@ -71,8 +71,15 @@ def _ready_manifests(outbox, lot):
 
 
 def _message(metadata):
-    if len(metadata['vistas']) != 3 or not metadata['capture_complete']:
-        raise ValueError('E5 solo recibe capturas completas de tres vistas')
+    # El número de vistas lo fija la estación, no esta validación: con dos
+    # cámaras conectadas, exigir tres aquí impide enviar nada.
+    expected = metadata.get('camaras_esperadas') or []
+    if not expected or len(metadata['vistas']) != len(expected):
+        raise ValueError(
+            f"E5 solo recibe capturas completas: se esperaban {len(expected) or '?'} "
+            f"vistas y hay {len(metadata['vistas'])}")
+    if not metadata['capture_complete']:
+        raise ValueError('E5 solo recibe capturas completas')
     return {'id_lote': metadata['id_lote'], 'id_fruta': metadata['id_fruta'], 'estacion': 'E1',
             'timestamp': metadata['timestamp'],
             'datos': {'validez_imagen': True, 'estado_captura': 'aceptada',
