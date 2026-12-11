@@ -148,6 +148,7 @@ def _close_all(captures):
 
 
 def bring_up(indices, width, height, settings=None, *, opener=None, cv2_module=None,
+             api=None, force_mjpg=True,
              stagger_seconds=DEFAULT_STAGGER_SECONDS, attempts=3, warmup_frames=3,
              warmup_timeout=4.0, fallbacks=DEFAULT_FALLBACKS, black_level=BLACK_LEVEL,
              clock=time.monotonic, sleep=time.sleep):
@@ -182,7 +183,8 @@ def bring_up(indices, width, height, settings=None, *, opener=None, cv2_module=N
                 sleep(stagger_seconds)
             statuses[name] = _open_one(
                 name, index, target_width, target_height, settings, opener, cv2_module,
-                attempts, warmup_frames, warmup_timeout, black_level, clock, sleep, captures)
+                attempts, warmup_frames, warmup_timeout, black_level, clock, sleep,
+                captures, api, force_mjpg)
         usable = sum(1 for status in statuses.values() if status.usable)
         if usable > best_usable:
             _close_all(best[0])
@@ -195,12 +197,13 @@ def bring_up(indices, width, height, settings=None, *, opener=None, cv2_module=N
 
 
 def _open_one(name, index, width, height, settings, opener, cv2_module, attempts,
-              warmup_frames, warmup_timeout, black_level, clock, sleep, captures):
+              warmup_frames, warmup_timeout, black_level, clock, sleep, captures,
+              api=None, force_mjpg=True):
     last_error = None
     for attempt in range(1, attempts + 1):
         capture = None
         try:
-            capture = opener('opencv', index, width, height, settings)
+            capture = opener('opencv', index, width, height, settings, api, force_mjpg)
         except Exception as error:
             last_error = str(error)
             sleep(0.3)

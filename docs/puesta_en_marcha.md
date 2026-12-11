@@ -9,15 +9,55 @@ de cada una de las tres cámaras y entregar la mejor de cada una.
 
 ---
 
-## 1. Identificar los índices de las cámaras
+## 0. Cómo ejecutar
 
-```powershell
-.\.venv\Scripts\python.exe -B -m src.probe_cameras 0 1 2 3
+El intérprete del proyecto está en `..\.venv_revision\Scripts\python.exe`, una
+ruta **relativa**: solo funciona si la consola está parada en la carpeta del
+proyecto. Para evitar ese tropiezo hay lanzadores `.bat` que se ubican solos:
+
+```
+escanear_camaras.bat --hasta 5
+preparar_estacion.bat --camera 1 --camera-2 2 --camera-3 3 --ciclos 0
+verificar_red.bat --host 192.168.0.10:8000
 ```
 
-Los índices de Windows cambian al reconectar. Anota cuál es cuál **antes** de
-seguir; si los confundes, las vistas quedan etiquetadas con la cámara equivocada
-y E2 recibe datos cruzados sin que nada falle visiblemente.
+Se pueden ejecutar desde cualquier carpeta o con doble clic. Si prefieres la
+consola, primero `cd` a la carpeta del proyecto:
+
+```powershell
+cd "C:\Users\javic\Desktop\CámaraIA\estacion1"
+..\.venv_revision\Scripts\python.exe -B -m src.escanear_camaras --hasta 5
+```
+
+## 1. Identificar los índices de las cámaras
+
+Los índices de Windows cambian al reconectar, y **la webcam integrada del notebook
+ocupa uno**. Cuando una cámara no entrega imagen, OpenCV dice siempre lo mismo
+(`can't grab frame`) para causas muy distintas, así que primero hay que separarlas:
+
+```
+escanear_camaras.bat --hasta 5 --informe logs/escaneo.json
+```
+
+Prueba cada índice **de a uno** —sin competencia por el USB— con DirectShow, MSMF
+y automático, con y sin MJPG. Por cada índice dice una de estas:
+
+| Resultado | Qué significa |
+|---|---|
+| `SIRVE con dshow+mjpg` | Esa cámara está bien con ese backend |
+| `abre pero NO entrega fotogramas` | Ese índice no es una cámara real; MSMF abre dispositivos fantasma |
+| `entrega solo fotogramas NEGROS` | Tapa puesta, falta de luz, o la toma otra aplicación |
+| `no abre con ningún backend` | No hay nada en ese índice |
+
+Termina indicando qué pasarle a la estación, por ejemplo `--backend dshow
+--sin-mjpg`. Si una cámara funciona sola pero las tres juntas no, eso es ancho de
+banda USB y se ve en el paso siguiente.
+
+Después, para confirmar cuál índice es cuál posición física, el ensayo guarda una
+foto de cada cámara en `logs/muestras`: la que vea la sala en vez de la pista es la
+del notebook. Anótalo antes de seguir — si los confundes, las vistas quedan
+etiquetadas con la cámara equivocada y E2 recibe datos cruzados sin que nada falle
+visiblemente.
 
 ## 2. Ensayo completo de la estación
 
@@ -65,61 +105,95 @@ propiedad **no quedó fijada**: no sirve de nada anotar el valor.
 asomarse por el borde, sin esa opción el fotograma se rechaza entero con
 `varias_frutas_en_zona`. Con ella se queda con la que está completa y centrada.
 
-## 4. Comprobar el transporte por la LAN
+## 4. La red: router, no solo switch
 
-Antes de intentar una entrega real, comprueba que alcanzas a la Estación 5:
+Según la [guía de integración de E5](https://github.com/PackIA-Coquimbo/estacion5/blob/main/docs/integracion/guia-api-e5.md),
+la línea usa un router TP-Link en `192.168.0.1`; el switch solo agrega puertos y
+no se configura. Direcciones planificadas:
+
+| Equipo | IP | Estado |
+|---|---|---|
+| Router | `192.168.0.1` | Configurado |
+| E5 (Raspberry Pi) | `192.168.0.10` | Reserva DHCP anotada |
+| **E1 (este PC)** | **`192.168.0.11`** | **Planificada; falta registrar la MAC en el router** |
+| E2 | `192.168.0.12` | Planificada |
+
+Deja el equipo en DHCP y pide que reserven `192.168.0.11` por MAC en el router.
+No fijes una IP manual que pueda estar ocupada. Después comprueba:
 
 ```powershell
+ping 192.168.0.10
 .\.venv\Scripts\python.exe -B -m src.verificar_red --host 192.168.0.10:8000
 ```
 
-Si no responde: equipo apagado, fuera de la red del switch, o firewall de Windows
-cerrado en ese puerto. El switch en sí no se comprueba ni se configura — solo
-transporta paquetes.
+E5 avisa en su propia guía que su Pi puede no estar operativa: al 27 de noviembre
+tenían la microSD dañada y la instalación pendiente de repetir. Que su API
+funcione en un computador de desarrollo no prueba que la Pi responda.
 
-## 5. Entregar: dos procesos, no uno
+## 5. Dos destinos distintos, no uno
 
-El flujo acordado es **E1 → E5 (hub) → E2**. La captura y el envío corren por
-separado a propósito: así la captura nunca se queda esperando la red y pierde la
-ventana de 4 segundos.
+Esto es lo que más confusión causa, así que conviene tenerlo claro:
 
-**Terminal 1 — captura.** Escribe las tres vistas y el manifiesto en
-`salidas_estacion2/`:
+| Destino | Qué va | Cómo | Obligatorio |
+|---|---|---|---|
+| **E5** | El JSON de la lectura, y **opcionalmente** una imagen | HTTP | Sí, el JSON |
+| **E2** | **Las tres fotos** | Carpeta compartida | Sí |
+
+**E5 no reenvía las fotos a E2.** Su guía lo dice explícitamente: *«los flujos
+propios entre estaciones (por ejemplo, imagen E1→E2) se mantienen aparte»* y *«este
+flujo adicional a E5 no reemplaza el mecanismo que E1 use para compartir la imagen
+con E2»*. En su código no hay ninguna lógica de reenvío. E5 es trazabilidad:
+consolida lecturas por fruta para que E4 decida y para su panel.
+
+### 5.1 Lectura a E5 (HTTP)
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.paired_capture --timed-cycle --lot Prueba_001 ^
-  --camera 0 --camera-2 1 --camera-3 2 --multi-fruta ^
-  --sin-autofoco --foco 25 --sin-balance-auto --balance-blancos 4600 --buffer 1
+.\.venv\Scripts\python.exe -m src.send_e5 --watch --lot Prueba_001 --base-url http://192.168.0.10:8000
 ```
 
-**Terminal 2 — envío a E5.** Vigila la carpeta y sube cada naranja completa:
+Sube el JSON v3 de cada captura completa y **una** imagen de trazabilidad (la más
+nítida). `--vistas todas` sube una por cámara, pero no hace falta: E5 conserva
+solo las 500 imágenes más recientes —con tres por fruta se agota tres veces más
+rápido— y no guarda de qué cámara viene cada archivo.
+
+Respuestas de E5: `201` con `duplicado: false` es entrega nueva; `duplicado: true`
+es un reintento exacto, no un error. `422` es estructura o timestamp inválido,
+`409` es `id_fruta` ya asociado a otro lote, `404` al subir imagen significa que
+la fruta no se registró antes.
+
+### 5.2 Las tres fotos a E2 (carpeta compartida)
+
+**Esto ya funciona sin cambiar código en ninguna de las dos estaciones.** El
+listener de E2 (`src/station_listener.py`) acepta `--shm-dir` para leer de
+cualquier carpeta, y `--expected-photos` ya viene en **3**. Su convención de
+nombres, `<uid>-<naranja>.<foto>.jpg`, es exactamente la que escribe el protocolo
+agrupado de aquí. E2 deja el resultado en `estacion2_results/`, que es lo que este
+emisor espera.
+
+Lo único que falta es que **ambos equipos vean la misma carpeta**. Como E2 corre
+en una Raspberry Pi que está siempre encendida, lo natural es que la comparta
+ella (Samba) y que este PC la monte:
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.send_e5 --watch --lot Prueba_001 ^
-  --base-url http://192.168.0.10:8000 --vistas todas
+net use Z: \\192.168.0.12\canal /persistent:yes
+.\.venv\Scripts\python.exe -B -m src.verificar_red --canal Z:\
 ```
 
-`--vistas todas` sube **una foto por cámara**, que es lo que E2 necesita. Antes el
-emisor subía solo la más nítida, que alcanzaba cuando E5 solo alimentaba su panel
-de trazabilidad y no reenviaba a E2.
+En E2, en `/etc/default/estacion2`:
 
-Cada imagen viaja con un campo `camara` para que E2 sepa de cuál viene. El envío
-lleva comprobantes por vista: si se corta a mitad, al reintentar sube solo lo que
-faltaba y nunca registra la misma fruta dos veces.
+```
+E2_ARGS=--shm-dir /ruta/compartida --expected-photos 3
+```
 
-### Lo que hay que confirmar con la Estación 5
+Y aquí, el emisor:
 
-Son dos preguntas concretas, y conviene hacerlas antes de la primera entrega real:
+```powershell
+.\.venv\Scripts\python.exe -m src.send_e2 --watch --protocol grouped --channel Z:\
+```
 
-1. **¿Su endpoint acepta tres imágenes para una misma fruta?** El contrato v3 se
-   probó con una. Si rechaza la segunda, el emisor falla nombrando la cámara y
-   diciendo exactamente esto; nada se pierde, pero el lote se detiene.
-2. **¿Reenvían las tres vistas a E2, o solo registran?** Si solo registran, E2 no
-   va a recibir nada y hay que acordar la ruta directa.
-
-El emisor acepta como acuse cualquier 200, 201 o 202. Si la respuesta trae
-`id_lote` o `id_fruta`, deben coincidir con lo enviado: un acuse que corresponde a
-otra fruta se rechaza en vez de darse por bueno.
+El `verificar_red --canal` del paso anterior no es opcional: el protocolo depende
+de `os.replace` atómico, y sobre un recurso de red eso **no está garantizado**. Si
+falla, E2 puede leer una imagen a medio escribir, que es peor que no entregar.
 
 ## 6. Comprobar que el paquete salió completo
 

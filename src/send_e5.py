@@ -106,11 +106,18 @@ def _verify(response, status, metadata):
 
 
 def _selected_views(metadata, mode):
-    """Vistas a subir, en orden de cámara.
+    """Vistas a subir a E5, en orden de cámara.
 
-    `todas` es lo que necesita E2: una foto por cámara. `mejor` manda solo la
-    más nítida, que era suficiente cuando E5 solo alimentaba su panel de
-    trazabilidad y no reenviaba a E2.
+    `mejor` (por defecto) manda una sola imagen, que es para lo que sirve este
+    endpoint: la guía de E5 dice que la imagen es **opcional** y que su flujo
+    «no reemplaza el mecanismo que E1 use para compartir la imagen con E2».
+    E5 no reenvía nada a E2, no guarda de qué cámara viene cada archivo, y
+    conserva solo las 500 imágenes más recientes: con tres por fruta eso se
+    agota tres veces más rápido.
+
+    `todas` sube una por cámara. Su endpoint las acepta (la clave de duplicado
+    es id_fruta + sha256), pero las tres vistas que E2 necesita no viajan por
+    aquí, sino por el canal de E1 a E2.
     """
     views = sorted(metadata['vistas'], key=lambda item: item['camara'])
     if mode == 'mejor':
@@ -159,7 +166,7 @@ def _reserve(record_path, message, metadata, views, mode):
     return record
 
 
-def drain(outbox, lot, base_url, timeout=3., *, upload_image=True, views='todas',
+def drain(outbox, lot, base_url, timeout=3., *, upload_image=True, views='mejor',
           json_sender=post_json, image_sender=post_image):
     """Send only sealed READY cycles; preserve a frozen payload across retries."""
     lot = safe_id(lot)
@@ -194,13 +201,15 @@ def drain(outbox, lot, base_url, timeout=3., *, upload_image=True, views='todas'
                 data = photo.read_bytes()
                 if hashlib.sha256(data).hexdigest() != view['sha256']:
                     raise ValueError(f'Hash incorrecto en imagen E5: {photo}')
+                # El campo `camara` es informativo: hoy E5 no lo declara en su
+                # endpoint y lo descarta, igual que el nombre del archivo.
                 status, response = image_sender(base_url, lot, fruit, photo.name, data,
                                                 timeout, camera)
                 if status not in ACK_STATUSES:
                     raise ValueError(
-                        f'E5 respondió {status} a la vista {camera}. Si rechaza la '
-                        'segunda o tercera foto de una misma fruta, confirma con E5 '
-                        'que su endpoint acepta una imagen por cámara.')
+                        f'E5 respondió {status} a la vista {camera}. 404 significa que la '
+                        'fruta no quedó registrada antes; 415 que el formato no se admite; '
+                        '413 que supera los 10 MiB.')
                 _check_identity(response, {'id_lote': lot, 'id_fruta': fruit},
                                 f'vista {camera}')
                 # Se marca vista por vista: un corte a mitad no reenvía lo ya subido.
@@ -217,9 +226,11 @@ def main(argv=None):
     parser.add_argument('--timeout', type=float, default=3.)
     parser.add_argument('--watch', action='store_true', help='Revisar nuevas capturas cada 0,2 s')
     parser.add_argument('--without-image', action='store_true', help='Registrar solo JSON, sin foto para el dashboard E5')
-    parser.add_argument('--vistas', choices=('todas', 'mejor'), default='todas',
-                        help="'todas' sube una foto por cámara, que es lo que E2 necesita "
-                             "cuando E5 reenvía; 'mejor' sube solo la más nítida")
+    parser.add_argument('--vistas', choices=('todas', 'mejor'), default='mejor',
+                        help="Imágenes a subir a E5, que son opcionales y solo para su "
+                             "trazabilidad. 'mejor' (por defecto) sube la más nítida; "
+                             "'todas' sube una por cámara. Las tres vistas que E2 necesita "
+                             "NO van por aquí: E5 no reenvía a E2")
     args = parser.parse_args(argv)
     try:
         while True:

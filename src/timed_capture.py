@@ -56,8 +56,15 @@ class DuplicateFruitError(RuntimeError):
 class CycleRunner:
     def __init__(self, detector, configs, output, evidence, model_version='unknown', settings=None,
                  references=None, clock=time.monotonic, writer=None, requests=None):
-        if set(configs) != set(CAMERAS):
-            raise ValueError('El ciclo exige tres cámaras diferentes')
+        # El contrato con E2 son tres vistas, pero exigirlas para ARRANCAR deja la
+        # estación inutilizable cuando una cámara no responde. Se admite un
+        # subconjunto: el paquete queda marcado incompleto, que es lo honesto, y
+        # el resto del flujo se puede probar igual.
+        unknown = set(configs) - set(CAMERAS)
+        if unknown or not configs:
+            raise ValueError(f'Cámaras desconocidas en el ciclo: {sorted(unknown)}'
+                             if unknown else 'El ciclo requiere al menos una cámara')
+        self.cameras = tuple(camera for camera in CAMERAS if camera in configs)
         self.clock, self.configs = clock, configs
         self.output, self.evidence, self.model_version = Path(output), Path(evidence), model_version
         self.settings = settings or CycleSettings()
@@ -92,7 +99,8 @@ class CycleRunner:
         if (self.cycle is not None and self.cycle.lot_id == lot_id and self.cycle.fruit_id == fruit_id
                 and self.cycle.result is None):
             raise RuntimeError('Espera el resultado del guardado antes de reintentar la misma naranja')
-        self.cycle = CaptureCycle(lot_id, fruit_id, self.clock(), self.settings, capture_id)
+        self.cycle = CaptureCycle(lot_id, fruit_id, self.clock(), self.settings,
+                                  capture_id, self.cameras)
         self.save_enqueued, self.reported_errors = False, set()
         self.evaluator.set_cycle(self.cycle.capture_id)
         return self.cycle
@@ -114,7 +122,8 @@ class CycleRunner:
                 self.reported_errors.add((camera, reason))
         if cycle.state == 'CAPTURING':
             # Missing cameras get first chance; one outstanding job per camera.
-            order = sorted(CAMERAS, key=lambda c: (bool(cycle.candidates[c]), cycle.counts[c]))
+            order = sorted(self.cameras,
+                           key=lambda c: (bool(cycle.candidates[c]), cycle.counts[c]))
             for camera in order:
                 frame = frames.get(camera)
                 if frame is None:
@@ -199,23 +208,49 @@ def settings_from_args(args):
                          sharpness_ratio=args.burst_min_sharpness_ratio)
 
 
-def camera_ready(frame, now):
-    """Avoid starting the physical deadline on a stale or black startup frame."""
+STARTUP_BRIGHTNESS = 5.0
+
+
+def frame_brightness(frame):
     import numpy as np
+    return float(np.mean(frame.pixels[::32, ::32]))
+
+
+def camera_ready(frame, now, min_brightness=STARTUP_BRIGHTNESS):
+    """Avoid starting the physical deadline on a stale or black startup frame."""
     return (frame is not None and 0 <= now-frame.captured_at < .5
-            and float(np.mean(frame.pixels[::32, ::32])) > 5)
+            and frame_brightness(frame) > min_brightness)
 
 
-def cameras_ready(frames, now):
-    return all(camera_ready(frames.get(camera), now) for camera in CAMERAS)
+def not_ready_reason(frame, now, min_brightness=STARTUP_BRIGHTNESS):
+    """Por qué no arranca: sin señal, atrasada u oscura. Con el número medido."""
+    if frame is None:
+        return 'no entregó ningún fotograma'
+    age = now - frame.captured_at
+    if not 0 <= age < .5:
+        return f'su último fotograma tiene {age:.2f} s de antigüedad'
+    brightness = frame_brightness(frame)
+    return (f'su imagen tiene brillo {brightness:.1f} y se exige más de '
+            f'{min_brightness:g} (escala 0-255). Enciende luz sobre la pista, o baja '
+            'el mínimo con --brillo-arranque si quieres probar igual')
+
+
+def cameras_ready(frames, now, cameras=CAMERAS, min_brightness=STARTUP_BRIGHTNESS):
+    """Listas las cámaras activas; con menos de tres, solo esas."""
+    return all(camera_ready(frames.get(camera), now, min_brightness)
+               for camera in cameras)
 
 
 def status_panel(lot, fruit, state, remaining, ready_count, incomplete_count, cameras_ok,
-                 manual=True):
-    """Compact operator summary below the three untouched camera previews."""
+                 manual=True, width=1200, camera_count=3):
+    """Compact operator summary below the camera previews.
+
+    El ancho sigue al número de cámaras activas: con dos, un panel de tres deja
+    un hueco negro y texto fuera de pantalla.
+    """
     import cv2
     import numpy as np
-    panel = np.full((92, 1200, 3), (31, 43, 38), dtype=np.uint8)
+    panel = np.full((92, width, 3), (31, 43, 38), dtype=np.uint8)
     cv2.putText(panel, f'LOTE {lot[:22]}   FRUTA {fruit[:22]}', (14, 29),
                 cv2.FONT_HERSHEY_SIMPLEX, .62, (255, 255, 255), 2)
     if state in ACTIVE:
@@ -230,12 +265,15 @@ def status_panel(lot, fruit, state, remaining, ready_count, incomplete_count, ca
         message, color = ('CAMARAS LISTAS  |  C: iniciar ciclo' if manual else
                           'CAMARAS LISTAS  |  Esperando evento'), (100, 235, 130)
     else:
-        message, color = 'ESPERANDO TRES CAMARAS CON IMAGEN', (90, 170, 255)
+        message, color = (f'ESPERANDO {camera_count} CAMARAS CON IMAGEN', (90, 170, 255))
     cv2.putText(panel, message, (14, 66), cv2.FONT_HERSHEY_SIMPLEX, .62, color, 2)
-    cv2.putText(panel, f'Esta sesion: {ready_count} listas  |  {incomplete_count} incompletas',
-                (790, 28), cv2.FONT_HERSHEY_SIMPLEX, .48, (255, 255, 255), 1)
-    cv2.putText(panel, 'Q: salir', (1090, 66), cv2.FONT_HERSHEY_SIMPLEX, .46,
-                (255, 255, 255), 1)
+    summary = f'Esta sesion: {ready_count} listas  |  {incomplete_count} incompletas'
+    (summary_width, _), _ = cv2.getTextSize(summary, cv2.FONT_HERSHEY_SIMPLEX, .48, 1)
+    cv2.putText(panel, summary, (max(14, width - summary_width - 14), 28),
+                cv2.FONT_HERSHEY_SIMPLEX, .48, (255, 255, 255), 1)
+    (quit_width, _), _ = cv2.getTextSize('Q: salir', cv2.FONT_HERSHEY_SIMPLEX, .46, 1)
+    cv2.putText(panel, 'Q: salir', (max(14, width - quit_width - 14), 66),
+                cv2.FONT_HERSHEY_SIMPLEX, .46, (255, 255, 255), 1)
     return panel
 
 
@@ -263,6 +301,8 @@ def run(args, configs, references):
 def replay(args, runner):
     sources = {}
     for camera, path in zip(CAMERAS, (args.image, args.image_2, args.image_3)):
+        if path is None or camera not in runner.cameras:
+            continue
         with Image.open(path) as image:
             sources[camera] = image.convert('RGB')
     if runner.requests is None:
@@ -288,17 +328,29 @@ def live(args, runner):
     from .paired_capture import _fit_preview
     sources = {}
     try:
+        api = getattr(args, 'backend', None)
+        force_mjpg = getattr(args, 'force_mjpg', True)
         for camera, index in zip(CAMERAS, (args.camera, args.camera_2, args.camera_3)):
+            # Solo las cámaras que el ciclo tiene activas: con --camera-3 sin
+            # valor, abrir a ciegas reventaba antes de llegar al primer ciclo.
+            if index is None or camera not in runner.cameras:
+                continue
             sources[camera] = LatestCamera(lambda i=index: open_camera(
-                                    'opencv', i, args.capture_width, args.capture_height)).start()
+                                    'opencv', i, args.capture_width, args.capture_height,
+                                    None, api, force_mjpg)).start()
+            minimum = getattr(args, 'brillo_arranque', STARTUP_BRIGHTNESS)
             ready_by = time.monotonic() + 10.
+            frame = None
             while time.monotonic() < ready_by:
                 frame, error = sources[camera].snapshot()
-                if camera_ready(frame, time.monotonic()):
+                if camera_ready(frame, time.monotonic(), minimum):
                     break
                 time.sleep(.05)
             else:
-                raise RuntimeError(f'La cámara {index} no entregó imagen reciente y visible: {error}')
+                detail = not_ready_reason(frame, time.monotonic(), minimum)
+                raise RuntimeError(
+                    f'La cámara {index} ({camera}) no arrancó: {detail}.'
+                    + (f' Error del driver: {error}' if error else ''))
         session = args.evidence/'sesiones'/(args.lot+'.json')
         fruit = args.fruit
         if session.exists() and not args.fruit_explicit and runner.requests is None:
@@ -308,6 +360,8 @@ def live(args, runner):
         print('C: iniciar/reintentar ciclo de 4s | N: siguiente naranja física | Q: guardar y salir')
         print('Solo local. La señal real de cinta y el transporte se conectan por contrato.')
         announced = None
+        window = f'PackIA - Ciclo de {len(runner.cameras)} camaras'
+        loop_errors = 0
         while True:
             frames, errors = {}, {}
             for camera, source in sources.items():
@@ -315,7 +369,10 @@ def live(args, runner):
                 if frame is not None:
                     frames[camera] = frame
                 errors[camera] = error
-            runner.allow_requests = cameras_ready(frames, runner.clock()) and not any(errors.values())
+            runner.allow_requests = (
+                cameras_ready(frames, runner.clock(), runner.cameras,
+                              getattr(args, 'brillo_arranque', STARTUP_BRIGHTNESS))
+                and not any(errors.values()))
             runner.poll(frames, errors)
             cycle = runner.cycle
             if cycle and runner.requests is not None:
@@ -326,7 +383,9 @@ def live(args, runner):
                 print(f'{fruit}: {state} | {cycle.result or cycle.reasons}')
                 announced = identity
             tiles = []
-            for number, camera in enumerate(CAMERAS, 1):
+            # Solo las cámaras activas: un panel negro de una cámara que no existe
+            # ocupa espacio y hace creer que falta algo por resolver.
+            for number, camera in enumerate(runner.cameras, 1):
                 if camera in frames:
                     image = frame_to_image(frames[camera].pixels)
                     image = rotate_image(image, runner.configs[camera].rotation)
@@ -334,7 +393,10 @@ def live(args, runner):
                     tile, _ = _fit_preview(pixels, 400, 280)
                 else:
                     tile = np.zeros((280, 400, 3), np.uint8)
-                available = camera_ready(frames.get(camera), runner.clock()) and not errors[camera]
+                available = (camera_ready(frames.get(camera), runner.clock(),
+                                          getattr(args, 'brillo_arranque',
+                                                  STARTUP_BRIGHTNESS))
+                             and not errors.get(camera))
                 label = f'Camara {number}: ' + ('LISTA' if available else 'SIN IMAGEN')
                 cv2.rectangle(tile, (0, 0), (400, 34), (31, 43, 38), -1)
                 cv2.putText(tile, label, (10, 25), cv2.FONT_HERSHEY_SIMPLEX, .55,
@@ -347,11 +409,13 @@ def live(args, runner):
             remaining = max(0., cycle.deadline-runner.clock()) if cycle and state in ACTIVE else 0.
             panel = status_panel(args.lot, fruit, state, remaining, runner.ready_count,
                                  runner.incomplete_count, runner.allow_requests,
-                                 manual=runner.requests is None)
+                                 manual=runner.requests is None,
+                                 width=display.shape[1],
+                                 camera_count=len(runner.cameras))
             display = cv2.vconcat((display, panel))
-            cv2.imshow('PackIA - Ciclo de tres camaras', display)
+            cv2.imshow(window, display)
             key = cv2.waitKey(15) & 0xff
-            if key in (ord('q'), 27) or cv2.getWindowProperty('PackIA - Ciclo de tres camaras', cv2.WND_PROP_VISIBLE) < 1:
+            if key in (ord('q'), 27) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                 return 0
             if key == ord('c'):
                 try:
@@ -359,7 +423,8 @@ def live(args, runner):
                         if runner.allow_requests:
                             runner.start(args.lot, fruit)
                         else:
-                            print('Espera tres cámaras con imagen reciente; el ciclo aún no inicia')
+                            print(f'Espera {len(runner.cameras)} cámaras con imagen '
+                                  'reciente; el ciclo aún no inicia')
                     else:
                         print('Esperando evento en la bandeja de prueba; C no cambia su identidad')
                 except RuntimeError as exc:

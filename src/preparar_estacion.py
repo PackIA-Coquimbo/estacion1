@@ -28,6 +28,38 @@ from .image_quality import quality_for_position
 from .paired_capture import camera_settings_from_args
 
 
+def save_samples(captures, indices, folder) -> list:
+    """Una foto por cámara, nombrada por índice, para identificarlas mirando.
+
+    Con la webcam integrada del notebook presente, el índice 0 no es
+    necesariamente una de las cámaras de la pista. Comparar resoluciones no
+    basta: lo que distingue a cada una es lo que está viendo.
+    """
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    saved = []
+    for name, capture in captures.items():
+        frame = None
+        for _ in range(5):
+            try:
+                ok, frame = capture.read()
+            except Exception:
+                ok, frame = False, None
+            if ok and frame is not None:
+                break
+            frame = None
+        if frame is None:
+            continue
+        path = folder / f'{name}_indice{indices[name]}.jpg'
+        frame_to_image(frame).save(path, quality=90)
+        saved.append(path)
+    return saved
+
+
+class _CamerasOnly(Exception):
+    """Corte limpio tras revisar las cámaras, para liberar siempre las abiertas."""
+
+
 def measure_reads(capture, samples, clock=time.monotonic):
     """Latencia de lectura por cámara: cuánto tarda en entregar un fotograma."""
     latencies, failures = [], 0
@@ -102,12 +134,17 @@ def run_cycle(captures, detector, configs, settings, clock=time.monotonic,
     }
 
 
-def verdict(bringup_ok, cycles, expected_cameras):
+def verdict(bringup_ok, cycles, expected_cameras, cycles_requested=True):
     """Veredicto y arreglos concretos. Conservador: ante la duda, no-go."""
     notes = []
     ready = bringup_ok
     if not bringup_ok:
         notes.append('No se abrieron todas las cámaras: eso se resuelve antes que nada.')
+    if not cycles_requested:
+        # Revisión solo de cámaras: no se afirma nada sobre el ciclo de 4 s.
+        notes.append('Solo se revisaron las cámaras. Falta el ensayo del ciclo de 4 s '
+                     'con fruta: vuelve a correr con --ciclos 3.')
+        return ready, notes
     if not cycles:
         return False, notes + ['No se completó ningún ciclo de ensayo.']
 
@@ -168,7 +205,8 @@ def main():
     parser.add_argument('--capture-width', type=int, default=1280)
     parser.add_argument('--capture-height', type=int, default=720)
     parser.add_argument('--ciclos', type=int, default=3,
-                        help='Ciclos de ensayo; pon una naranja distinta en cada uno')
+                        help='Ciclos de ensayo; pon una naranja distinta en cada uno. '
+                             'Con 0 solo revisa las cámaras, sin necesitar fruta')
     parser.add_argument('--lecturas', type=int, default=20,
                         help='Lecturas por cámara para medir latencia')
     parser.add_argument('--yolo-model', type=Path, default=None)
@@ -191,14 +229,29 @@ def main():
     parser.add_argument('--fps', type=float, default=None)
     parser.add_argument('--buffer', type=int, default=1)
     parser.add_argument('--descartar-fotogramas', type=int, default=0)
+    parser.add_argument('--backend', default=None,
+                        help="Backend de captura: dshow, msmf, any. Por defecto prueba "
+                             "dshow, luego msmf. Usa el que indique src.escanear_camaras")
+    parser.add_argument('--sin-mjpg', dest='force_mjpg', action='store_false', default=True,
+                        help='No forzar MJPG. En MSMF fijar el FOURCC tras abrir puede '
+                             'dejar la cámara sin entregar fotogramas')
+    parser.add_argument('--muestras', type=Path, default=Path('logs/muestras'),
+                        help='Carpeta donde dejar una foto por cámara, para identificar '
+                             'cuál índice es cuál. Vacío para no guardarlas')
     parser.add_argument('--informe', type=Path, default=None)
     args = parser.parse_args()
 
     indices = {'camara_0': args.camera, 'camara_1': args.camera_2, 'camara_2': args.camera_3}
     requested = (args.capture_width, args.capture_height)
-    print(f'Abriendo {len(indices)} cámaras a {requested[0]}×{requested[1]}…\n')
+    import cv2
+    from .escanear_camaras import quiet
+    quiet(cv2)        # sin esto el diluvio de advertencias tapa el diagnóstico
+    detail = f"backend {args.backend or 'automático'}, "
+    detail += 'MJPG' if args.force_mjpg else 'sin MJPG'
+    print(f'Abriendo {len(indices)} cámaras a {requested[0]}×{requested[1]} ({detail})…\n')
     captures, statuses, resolution = bring_up(
-        indices, *requested, settings=camera_settings_from_args(args))
+        indices, *requested, settings=camera_settings_from_args(args),
+        api=args.backend, force_mjpg=args.force_mjpg)
     for line in report_lines(statuses, resolution, requested):
         print(line)
     bringup_ok = len(captures) == len(indices)
@@ -206,6 +259,7 @@ def main():
     report = {'resolucion': list(resolution), 'resolucion_pedida': list(requested),
               'camaras': {name: status.diagnosis() for name, status in statuses.items()},
               'lecturas': {}, 'ciclos': []}
+    cameras_only = False
     try:
         if not captures:
             print('\nNo hay ninguna cámara utilizable: no hay nada que ensayar.')
@@ -215,6 +269,22 @@ def main():
             measured = measure_reads(capture, args.lecturas)
             report['lecturas'][name] = measured
             print(f'  {name}: {json.dumps(measured, ensure_ascii=False)}')
+
+        if args.muestras:
+            saved = save_samples(captures, indices, args.muestras)
+            if saved:
+                print('\nUna foto de cada cámara, para identificar los índices:')
+                for path in saved:
+                    print(f'  {path}')
+                print('  Ábrelas: la que vea la sala en vez de la pista es la del '
+                      'notebook, y ese índice no va en la estación.')
+                report['muestras'] = [str(path) for path in saved]
+
+        if args.ciclos < 0:
+            raise SystemExit('--ciclos no puede ser negativo')
+        if args.ciclos == 0:
+            print('\nSolo revisión de cámaras (--ciclos 0): no se carga el modelo.')
+            raise _CamerasOnly()
 
         model_path = args.yolo_model
         if model_path is None:
@@ -248,6 +318,8 @@ def main():
                   f"candidatas {result['candidatas']}")
             if result['rechazos']:
                 print(f"      rechazos: {json.dumps(result['rechazos'], ensure_ascii=False)}")
+    except _CamerasOnly:
+        cameras_only = True
     finally:
         for capture in captures.values():
             for method in ('release', 'close'):
@@ -259,7 +331,8 @@ def main():
                         pass
                     break
 
-    ready, notes = verdict(bringup_ok, report['ciclos'], len(indices))
+    ready, notes = verdict(bringup_ok, report['ciclos'], len(indices),
+                           cycles_requested=not cameras_only)
     report['listo'] = ready
     report['observaciones'] = notes
     print('\n' + ('ESTACIÓN LISTA' if ready else 'ESTACIÓN NO LISTA'))

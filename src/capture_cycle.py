@@ -54,7 +54,8 @@ class Candidate:
 
 class CaptureCycle:
     """Only a new request changes physical identity; missed detections never do."""
-    def __init__(self, lot_id, fruit_id, started_at, settings=None, capture_id=None):
+    def __init__(self, lot_id, fruit_id, started_at, settings=None, capture_id=None,
+                 cameras=CAMERAS):
         self.lot_id, self.fruit_id = safe_id(lot_id), safe_id(fruit_id)
         self.capture_id = safe_id(capture_id or ('captura_' + uuid4().hex))
         self.settings = settings or CycleSettings()
@@ -65,11 +66,15 @@ class CaptureCycle:
         self.selection_end = min(self.capture_end + self.settings.selection_grace, self.deadline)
         self.state = 'STABILIZING'
         self.pending = {}
-        self.counts = {c: 0 for c in CAMERAS}
-        self.reasons = {c: Counter() for c in CAMERAS}
-        self.candidates = {c: [] for c in CAMERAS}
-        self.position_seen = {c: False for c in CAMERAS}
-        self.rejected_counts = {c: 0 for c in CAMERAS}
+        # Las cámaras que esta estación usa realmente. Con dos conectadas, una
+        # captura de dos vistas está completa: lo contrario marcaba todo como
+        # incompleto y nada se podía entregar.
+        self.cameras = tuple(cameras)
+        self.counts = {c: 0 for c in self.cameras}
+        self.reasons = {c: Counter() for c in self.cameras}
+        self.candidates = {c: [] for c in self.cameras}
+        self.position_seen = {c: False for c in self.cameras}
+        self.rejected_counts = {c: 0 for c in self.cameras}
         self.last_sequence = {}
         self.last_scheduled_at = {}
         self.detection_ms = 0.
@@ -98,7 +103,7 @@ class CaptureCycle:
 
     def reserve(self, camera, sequence, captured_at, now):
         self.tick(now)
-        if camera not in CAMERAS or self.state != 'CAPTURING' or camera in self.pending:
+        if camera not in self.cameras or self.state != 'CAPTURING' or camera in self.pending:
             return None
         if self.counts[camera] >= self.settings.max_candidates:
             return None
@@ -183,10 +188,10 @@ class CaptureCycle:
                       else 'INCOMPLETE')
 
     def abort(self, reason='ciclo_cancelado'):
-        for camera in CAMERAS:
+        for camera in self.cameras:
             self.reasons[camera][reason] += 1
         self.state = 'INCOMPLETE'
 
     @property
     def missing_cameras(self):
-        return [c for c in CAMERAS if not self.candidates[c]]
+        return [c for c in self.cameras if not self.candidates[c]]

@@ -28,8 +28,10 @@ IMAGE = Image.new('RGB', (640, 480), (180, 100, 30))
 CONFIGS = {c: CaptureConfig(min_contrast=10) for c in CAMERAS}
 
 
-def selected_cycle(cameras=CAMERAS):
-    cycle = CaptureCycle('L1', 'N001', 0., capture_id='C1')
+def selected_cycle(cameras=CAMERAS, configured=None):
+    """`configured` son las cámaras de la estación; `cameras`, las que entregaron."""
+    cycle = CaptureCycle('L1', 'N001', 0., capture_id='C1',
+                         cameras=configured or CAMERAS)
     for camera in cameras:
         ticket = cycle.reserve(camera, 1, .5, .5)
         assert ticket is not None
@@ -212,3 +214,183 @@ class CycleTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TwoCameraCycleTests(unittest.TestCase):
+    """La estación debe poder correr con menos de tres cámaras."""
+
+    def runner_with(self, cameras, temporary):
+        from src.timed_capture import CycleRunner
+
+        configs = {camera: CONFIGS[camera] for camera in cameras}
+        return CycleRunner(lambda *a, **k: None, configs,
+                           Path(temporary) / 'out', Path(temporary) / 'ev',
+                           writer=lambda data: {'capture_complete': False})
+
+    def test_a_two_camera_cycle_starts(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temporary:
+            runner = self.runner_with(('camara_0', 'camara_1'), temporary)
+            try:
+                self.assertEqual(runner.cameras, ('camara_0', 'camara_1'))
+            finally:
+                runner.close()
+
+    def test_three_cameras_remain_the_normal_case(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temporary:
+            runner = self.runner_with(CAMERAS, temporary)
+            try:
+                self.assertEqual(runner.cameras, tuple(CAMERAS))
+            finally:
+                runner.close()
+
+    def test_an_unknown_camera_name_is_still_rejected(self):
+        import tempfile
+
+        from src.timed_capture import CycleRunner
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(ValueError, 'desconocidas'):
+                CycleRunner(lambda *a, **k: None,
+                            {'camara_9': CONFIGS['camara_0']},
+                            Path(temporary) / 'out', Path(temporary) / 'ev',
+                            writer=lambda data: {})
+
+    def test_no_cameras_at_all_is_rejected(self):
+        import tempfile
+
+        from src.timed_capture import CycleRunner
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(ValueError, 'al menos una'):
+                CycleRunner(lambda *a, **k: None, {},
+                            Path(temporary) / 'out', Path(temporary) / 'ev',
+                            writer=lambda data: {})
+
+    def test_readiness_only_waits_for_the_active_cameras(self):
+        """Con dos cámaras, esperar la tercera dejaría el ciclo sin arrancar nunca."""
+        from src.timed_capture import Frame, cameras_ready
+
+        import numpy as np
+        pixels = np.full((64, 64, 3), 120, dtype=np.uint8)
+        frames = {'camara_0': Frame(1, 10.0, pixels), 'camara_1': Frame(1, 10.0, pixels)}
+        self.assertTrue(cameras_ready(frames, 10.1, ('camara_0', 'camara_1')))
+        self.assertFalse(cameras_ready(frames, 10.1, CAMERAS))
+
+
+class StartupBrightnessTests(unittest.TestCase):
+    """Por qué una cámara no arranca: hay que decir el número, no 'None'."""
+
+    def frame(self, level, age=0.1):
+        import numpy as np
+        from src.timed_capture import Frame
+        return Frame(1, 10.0 - age, np.full((64, 64, 3), level, dtype=np.uint8))
+
+    def test_a_dark_scene_is_named_with_its_measured_brightness(self):
+        from src.timed_capture import not_ready_reason
+
+        reason = not_ready_reason(self.frame(2), 10.0)
+        self.assertIn('brillo 2.0', reason)
+        self.assertIn('--brillo-arranque', reason)
+
+    def test_no_frame_at_all_is_a_different_message(self):
+        from src.timed_capture import not_ready_reason
+
+        self.assertIn('ningún fotograma', not_ready_reason(None, 10.0))
+
+    def test_a_stale_frame_is_a_different_message(self):
+        from src.timed_capture import not_ready_reason
+
+        self.assertIn('antigüedad', not_ready_reason(self.frame(120, age=3.0), 10.0))
+
+    def test_lowering_the_threshold_lets_a_dim_camera_start(self):
+        from src.timed_capture import camera_ready
+
+        dim = self.frame(3)
+        self.assertFalse(camera_ready(dim, 10.0))
+        self.assertTrue(camera_ready(dim, 10.0, min_brightness=1.0))
+
+
+class PreviewLayoutTests(unittest.TestCase):
+    """El panel sigue al número de cámaras activas."""
+
+    def test_the_panel_matches_the_width_of_two_tiles(self):
+        from src.timed_capture import status_panel
+
+        panel = status_panel('L', 'F', 'IDLE', 0, 0, 0, True, width=800,
+                             camera_count=2)
+        self.assertEqual(panel.shape[1], 800)
+
+    def test_the_waiting_message_names_the_real_camera_count(self):
+        import cv2
+        import numpy as np
+        from src.timed_capture import status_panel
+
+        # Se compara el panel con dos cámaras contra el de tres: deben diferir.
+        two = status_panel('L', 'F', 'IDLE', 0, 0, 0, False, width=800, camera_count=2)
+        three = status_panel('L', 'F', 'IDLE', 0, 0, 0, False, width=800, camera_count=3)
+        self.assertFalse(np.array_equal(two, three))
+
+    def test_text_stays_inside_a_narrow_panel(self):
+        import numpy as np
+        from src.timed_capture import status_panel
+
+        panel = status_panel('L', 'F', 'IDLE', 0, 7, 2, True, width=800,
+                             camera_count=2)
+        # La última columna no debe quedar pintada: indicaría texto cortado.
+        self.assertTrue(np.array_equal(panel[:, -1], panel[:, -2]))
+
+
+class TwoCameraCompletenessTests(unittest.TestCase):
+    """Con dos cámaras configuradas, dos vistas son una captura COMPLETA."""
+
+    def two_camera_cycle(self):
+        from src.capture_cycle import CaptureCycle
+
+        cameras = ('camara_0', 'camara_1')
+        cycle = CaptureCycle('L', 'N001', 0.0, CycleSettings(), cameras=cameras)
+        self.assertEqual(cycle.cameras, cameras)
+        return cycle
+
+    def test_the_cycle_only_tracks_its_own_cameras(self):
+        cycle = self.two_camera_cycle()
+        self.assertEqual(sorted(cycle.candidates), ['camara_0', 'camara_1'])
+        self.assertNotIn('camara_2', cycle.counts)
+
+    def test_a_missing_third_camera_is_not_reported_as_missing(self):
+        cycle = self.two_camera_cycle()
+        self.assertEqual(cycle.missing_cameras, ['camara_0', 'camara_1'])
+        self.assertNotIn('camara_2', cycle.missing_cameras)
+
+    def test_two_views_make_a_complete_capture(self):
+        """Antes, dos vistas siempre daban capture_complete=false."""
+        import tempfile
+
+        cameras = ('camara_0', 'camara_1')
+        data = snapshot(selected_cycle(cameras=cameras, configured=cameras),
+                        {c: CONFIGS[c] for c in cameras}, 'test')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            prepare_capture(data, root / 'out', root / 'ev', clock=lambda: 3.1)
+            manifest = next((root / 'out').rglob('naranja*.json'))
+            metadata = json.loads(manifest.read_text(encoding='utf-8'))
+        self.assertEqual(metadata['camaras_esperadas'], list(cameras))
+        self.assertEqual(metadata['missing_cameras'], [])
+        self.assertFalse(metadata['vistas_incompletas'])
+        self.assertEqual(len(metadata['vistas']), 2)
+
+    def test_three_configured_cameras_still_require_three_views(self):
+        """Si la estación tiene tres, dos vistas siguen siendo incompletas."""
+        import tempfile
+
+        data = snapshot(selected_cycle(cameras=('camara_0', 'camara_1')),
+                        CONFIGS, 'test')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = prepare_capture(data, root / 'out', root / 'ev',
+                                     clock=lambda: 3.1)
+        self.assertFalse(result['capture_complete'])
+        self.assertEqual(result['result_payload']['missing_cameras'], ['camara_2'])

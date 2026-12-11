@@ -349,6 +349,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--descartar-fotogramas", type=int, default=0,
                         help="Fotogramas a descartar antes de cada lectura, para drivers que "
                              "ignoran el tamaño de buffer")
+    parser.add_argument("--brillo-arranque", dest="brillo_arranque", type=float,
+                        default=5.0,
+                        help="Brillo mínimo (0-255) exigido para dar por lista una "
+                             "cámara al arrancar. Bájalo si la sala está oscura")
+    parser.add_argument("--backend", default=None,
+                        help="Backend de captura: dshow, msmf, any. Usa el que indique "
+                             "src.escanear_camaras si las cámaras no entregan imagen")
+    parser.add_argument("--sin-mjpg", dest="force_mjpg", action="store_false", default=True,
+                        help="No forzar MJPG; en MSMF puede dejar la cámara sin fotogramas")
     parser.add_argument("--image", type=Path, help="Probar con una foto, sin cámara")
     parser.add_argument("--image-2", type=Path, help="Segunda foto de la misma fruta")
     parser.add_argument("--image-3", type=Path, help="Tercera foto de la misma fruta")
@@ -454,9 +463,20 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
     captures = {}
     try:
         settings = camera_settings_from_args(args)
+        # Apertura tolerante: con cámaras USB intermitentes, abortar porque una no
+        # respondió deja la estación muerta en plena prueba. Se sigue con las que
+        # respondan y se dice claramente cuáles faltan.
+        failed = []
         for camera, index in indices.items():
-            captures[camera] = open_camera("opencv", index, args.capture_width,
-                                           args.capture_height, settings)
+            try:
+                captures[camera] = open_camera("opencv", index, args.capture_width,
+                                               args.capture_height, settings,
+                                               getattr(args, "backend", None),
+                                               getattr(args, "force_mjpg", True))
+            except Exception as error:
+                failed.append(camera)
+                print(f"ADVERTENCIA: {camera} (dispositivo {index}) no abrió: {error}")
+                continue
             actual_width = round(captures[camera].get(cv2.CAP_PROP_FRAME_WIDTH))
             actual_height = round(captures[camera].get(cv2.CAP_PROP_FRAME_HEIGHT))
             print(f"{camera} (dispositivo {index}): captura {actual_width}×{actual_height} px; "
@@ -468,6 +488,17 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
                 if rejected:
                     print(f"ADVERTENCIA {camera}: el driver no aceptó {', '.join(rejected)}; "
                           "verifica el valor con la cinta en marcha antes de calibrar")
+        if not captures:
+            raise RuntimeError(
+                "Ninguna cámara abrió. Revisa con src.escanear_camaras antes de seguir.")
+        if failed:
+            print(f"ADVERTENCIA: la estación arranca SIN {', '.join(failed)}. "
+                  "Los paquetes van a quedar incompletos y E2 no los va a aceptar; "
+                  "sirve para probar el resto del flujo, no para entregar.")
+            indices = {name: index for name, index in indices.items()
+                       if name in captures}
+            configs = {name: config for name, config in configs.items()
+                       if name in captures}
         cameras = tuple(indices)
         rotations = {camera: getattr(configs[camera], "rotation", 0) for camera in cameras}
         auto_rotate = bool(getattr(args, "auto_rotate", False))
@@ -486,6 +517,7 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
         collection_mode = getattr(args, 'collect_training', False)
         successful = 0
         read_failures = 0
+        silent_cameras: dict[str, int] = {}
         window_name = "PackIA - Estacion 1 - frutas en cinta"
         window_seen_visible = False
         print("C: foto | R: ráfaga | T: ejemplo | N: siguiente fruta | 1/2/3: rotar cámara | A: auto-orientar | Q: salir")
@@ -522,14 +554,23 @@ def camera_loop(args: argparse.Namespace, configs: dict[str, CaptureConfig],
             for camera, cap in captures.items():
                 ok, frame = cap.read()
                 if not ok:
-                    raw_frames.clear()
-                    break
+                    # Una cámara que falla un fotograma no invalida a las demás:
+                    # se omite esa vista y se sigue. Antes se descartaba la vuelta
+                    # entera y, tras 20 seguidas, se caía la estación.
+                    silent_cameras[camera] = silent_cameras.get(camera, 0) + 1
+                    continue
+                silent_cameras.pop(camera, None)
                 raw_frames[camera] = frame
+            for camera, count in sorted(silent_cameras.items()):
+                if count and count % 100 == 0:
+                    print(f"ADVERTENCIA: {camera} lleva {count} lecturas sin entregar "
+                          "imagen. La estación sigue con las demás.")
             if not raw_frames:
                 read_failures += 1
-                if read_failures >= 20:
-                    flush_pending_burst()
-                    raise RuntimeError("Una cámara dejó de entregar fotogramas")
+                if read_failures % 100 == 0:
+                    print(f"ADVERTENCIA: ninguna cámara entrega imagen "
+                          f"({read_failures} intentos). Revisa la conexión USB; "
+                          "la estación sigue intentando.")
                 time.sleep(0.05)
                 continue
             read_failures = 0
@@ -742,8 +783,16 @@ def main() -> int:
             settings_from_args(args)
             if args.collect_training or args.auto or args.detector != 'yolo':
                 raise ValueError('--timed-cycle usa YOLO y disparo de ciclo; no combinar con --auto o --collect-training')
-            if not (args.image_3 if args.image else args.camera_3 is not None):
-                raise ValueError('El ciclo requiere tres cámaras o tres imágenes')
+            configured = (sum(1 for path in (args.image, args.image_2, args.image_3) if path)
+                          if args.image else
+                          sum(1 for index in (args.camera, args.camera_2, args.camera_3)
+                              if index is not None))
+            if configured < 1:
+                raise ValueError('El ciclo requiere al menos una cámara o imagen')
+            if configured < 3:
+                print(f'Estación configurada con {configured} cámaras. El contrato con '
+                      'E2 define tres vistas: acuérdalo con ese equipo antes de '
+                      'entregar en producción.')
             if not 1 <= args.inference_threads <= 32:
                 raise ValueError('--inference-threads debe estar entre 1 y 32')
             if args.max_cycles < 1:

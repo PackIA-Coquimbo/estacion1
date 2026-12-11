@@ -20,6 +20,7 @@ def dump(path, value):
 def snapshot(cycle, configs, model_version):
     """Call from the controller thread after selection, before starting the writer."""
     return {'capture_id': cycle.capture_id, 'lot_id': cycle.lot_id, 'fruit_id': cycle.fruit_id,
+            'cameras': list(getattr(cycle, 'cameras', CAMERAS)),
             'started_at': cycle.started_at, 'deadline': cycle.deadline,
             'timeout': cycle.settings.timeout, 'selected': dict(cycle.selected or {}),
             'candidate_counts': dict(cycle.counts),
@@ -51,7 +52,8 @@ def prepare_capture(data, output_dir, evidence_dir, clock=time.monotonic):
         raise FileExistsError(target)
     stage.mkdir(parents=True, exist_ok=False)
     views, images = [], []
-    for index, camera in enumerate(CAMERAS, 1):
+    cameras = tuple(data.get('cameras') or CAMERAS)
+    for index, camera in enumerate(cameras, 1):
         selected = data['selected'].get(camera)
         item = {'camera_id': camera, 'external_camera_number': index,
                 'image_filename': None, 'image_valid': False,
@@ -81,15 +83,15 @@ def prepare_capture(data, output_dir, evidence_dir, clock=time.monotonic):
                           'resolucion_guardada_px': [480, 640], 'encuadre_salida': framing,
                           'recorte_origen_xyxy': list(box), 'indice_candidata': selected.ticket.index})
         images.append(item)
-    missing = [c for c in CAMERAS if c not in data['selected']]
-    views_complete = not missing and len(views) == 3
+    missing = [c for c in cameras if c not in data['selected']]
+    views_complete = not missing and len(views) == len(cameras)
     complete = views_complete and not data.get('force_incomplete')
     metadata = {'version_interfaz': 3, 'id_lote': lot, 'id_fruta': fruit, 'id_captura': capture,
                 'cycle_id': data.get('request_id', capture),
                 'capture_status': 'PREPARING', 'estado_captura': 'preparando',
                 'fruit_number': number, 'timestamp': datetime.now(timezone.utc).isoformat(),
                 'capture_complete': False, 'vistas_incompletas': not views_complete,
-                'camaras_esperadas': list(CAMERAS), 'vistas': views, 'images': images,
+                'camaras_esperadas': list(cameras), 'vistas': views, 'images': images,
                 'missing_cameras': missing, 'rejection_reasons': data['rejection_reasons'],
                 'model_version': data['model_version'], 'cycle_budget_ms': data['timeout']*1000,
                 'delivery_status': 'not_ready', 'readiness_file': basename+'.ready'}
@@ -113,8 +115,8 @@ def prepare_capture(data, output_dir, evidence_dir, clock=time.monotonic):
         dump(manifest, metadata)
     payload = {'station_id': 1, 'timestamp': datetime.now(timezone.utc).isoformat(),
                'lot_id': lot, 'fruit_id': fruit, 'capture_id': capture,
-               'capture_status': 'READY' if ready else 'INCOMPLETE', 'camera_count': 3,
-               'expected_images': 3, 'valid_images': len(views), 'capture_complete': ready,
+               'capture_status': 'READY' if ready else 'INCOMPLETE',
+               'camera_count': len(cameras), 'expected_images': len(cameras), 'valid_images': len(views), 'capture_complete': ready,
                'images': images, 'missing_cameras': missing,
                'rejection_reasons': metadata['rejection_reasons'],
                'latency_capture_ms': round(data['latency_capture_ms'], 3),
@@ -146,7 +148,8 @@ def load_ready(manifest):
     if (seal['capture_id'] != metadata['id_captura'] or not seal['completed_within_budget']
             or hashlib.sha256(manifest.read_bytes()).hexdigest() != seal['manifest_sha256']
             or seal['result_payload']['latency_total_ms'] > metadata['cycle_budget_ms']
-            or len(metadata['vistas']) != 3
-            or {v['camara'] for v in metadata['vistas']} != set(CAMERAS)):
+            or len(metadata['vistas']) != len(metadata.get('camaras_esperadas', CAMERAS))
+            or ({v['camara'] for v in metadata['vistas']}
+                != set(metadata.get('camaras_esperadas', CAMERAS)))):
         raise ValueError('Sello de captura o grupo de cámaras no válido')
     return metadata
