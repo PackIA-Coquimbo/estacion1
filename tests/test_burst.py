@@ -351,3 +351,66 @@ class BurstTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_the_station_starts_without_a_camera_that_fails_to_open(self):
+        """Una cámara USB que no abre no puede dejar la estación muerta."""
+        opened = []
+
+        def opener(backend, index, width, height, settings=None, api=None,
+                   force_mjpg=True):
+            if index == 2:
+                raise RuntimeError("No se pudo abrir la camara OpenCV 2")
+            opened.append(index)
+
+            class Camera:
+                def read(self):
+                    return True, cv2.cvtColor(np.asarray(self.owner.empty),
+                                              cv2.COLOR_RGB2BGR)
+
+                def get(self, property_id):
+                    return 1280 if property_id == cv2.CAP_PROP_FRAME_WIDTH else 720
+
+                def release(self):
+                    pass
+
+            camera = Camera()
+            camera.owner = self
+            return camera
+
+        cameras = ("camara_0", "camara_1", "camara_2")
+        configs = {camera: self.config for camera in cameras}
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            root = Path(temporary)
+            args = SimpleNamespace(
+                camera=0, camera_2=1, camera_3=2, capture_width=1280,
+                capture_height=720, gap_frames=2, burst_count=2, burst_keep=1,
+                burst_duration=0.2, burst_interval_ms=1, burst_min_change=0,
+                burst_min_sharpness_ratio=0.7, auto=False, lot="L", fruit="F",
+                output=root / "out", evidence=root / "evidence",
+                output_framing="crop")
+            keys = iter((ord("q"),))
+            with patch("src.paired_capture.open_camera", opener), \
+                 patch("cv2.imshow", lambda *a: None), \
+                 patch("cv2.waitKey", lambda *a: next(keys, ord("q"))), \
+                 patch("cv2.destroyAllWindows", lambda: None):
+                camera_loop(args, configs, {})
+        self.assertEqual(opened, [0, 1])
+
+    def test_no_camera_at_all_is_a_clear_error(self):
+        def opener(*_args, **_kwargs):
+            raise RuntimeError("sin dispositivo")
+
+        configs = {"camara_0": self.config}
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as temporary:
+            root = Path(temporary)
+            args = SimpleNamespace(
+                camera=0, camera_2=None, capture_width=1280, capture_height=720,
+                gap_frames=2, burst_count=2, burst_keep=1, burst_duration=0.2,
+                burst_interval_ms=1, burst_min_change=0,
+                burst_min_sharpness_ratio=0.7, auto=False, lot="L", fruit="F",
+                output=root / "out", evidence=root / "evidence",
+                output_framing="crop")
+            with patch("src.paired_capture.open_camera", opener):
+                with self.assertRaisesRegex(RuntimeError, "Ninguna cámara abrió"):
+                    camera_loop(args, configs, {})
