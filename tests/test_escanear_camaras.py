@@ -590,3 +590,49 @@ class SequentialCaptureTests(unittest.TestCase):
         ok, notes = verdict(result, [1, 2, 3])
         self.assertFalse(ok)
         self.assertTrue(any('no es la simultaneidad' in note for note in notes))
+
+
+class SequentialRecoveryTests(unittest.TestCase):
+    """Estas cámaras a veces no arrancan al primer intento."""
+
+    def test_a_camera_that_fails_once_is_reopened(self):
+        from src.captura_secuencial import capture_one
+
+        attempts = {'count': 0}
+
+        class SecondTimeLucky(FakeCapture):
+            def __init__(self):
+                attempts['count'] += 1
+                super().__init__(delivers=attempts['count'] > 1)
+
+        record = capture_one(FakeCv2(lambda index, api: SecondTimeLucky()), 1, 0,
+                             640, 480, None, True, frames=2, timeout=0.2)
+        self.assertTrue(record['reintento'])
+        self.assertEqual(record['fotogramas'], 2)
+
+    def test_only_black_frames_point_at_light_not_at_the_camera(self):
+        from src.captura_secuencial import capture_round, verdict
+
+        def behaviour(index, api):
+            return FakeCapture(black=index == 2)
+
+        result = capture_round(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW,
+                               640, 480, None, True, frames=1, settle=0,
+                               sleep=lambda s: None, timeout=0.05)
+        _, notes = verdict(result, [1, 2, 3])
+        self.assertTrue(any('todos negros' in note for note in notes))
+        self.assertTrue(any('luz' in note for note in notes))
+
+    def test_a_silent_camera_is_suggested_to_be_tested_alone(self):
+        from src.captura_secuencial import capture_round, verdict
+
+        def behaviour(index, api):
+            return FakeCapture(delivers=index != 2)
+
+        result = capture_round(FakeCv2(behaviour), [1, 2, 3], FakeCv2.CAP_DSHOW,
+                               640, 480, None, True, frames=1, settle=0,
+                               sleep=lambda s: None, timeout=0.05)
+        _, notes = verdict(result, [1, 2, 3])
+        joined = '\n'.join(notes)
+        self.assertIn('ni negro', joined)
+        self.assertIn('puerto nativo', joined)

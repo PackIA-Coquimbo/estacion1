@@ -24,7 +24,7 @@ CYCLE_BUDGET = 4.0
 
 
 def capture_one(cv2, index, api, width, height, fps, force_mjpg, frames=5,
-                timeout=3.0, clock=time.monotonic):
+                timeout=2.0, clock=time.monotonic, reopen=True):
     """Abre, toma fotogramas y cierra. Devuelve los tiempos de cada etapa."""
     from .camera_bringup import decode_fourcc, frame_is_black
 
@@ -50,6 +50,7 @@ def capture_one(cv2, index, api, width, height, fps, force_mjpg, frames=5,
         while clock() < deadline and record['fotogramas'] < frames:
             ok, frame = capture.read()
             if not ok or frame is None:
+                record['lecturas_fallidas'] = record.get('lecturas_fallidas', 0) + 1
                 continue
             if frame_is_black(frame):
                 record['negros'] += 1
@@ -59,6 +60,26 @@ def capture_one(cv2, index, api, width, height, fps, force_mjpg, frames=5,
                 record['segundos_primer_fotograma'] = round(first - started, 3)
             record['fotogramas'] += 1
             record['imagenes'].append(frame)
+        if not record['fotogramas'] and reopen:
+            # Estas cámaras a veces no arrancan al primer intento. Cerrar y
+            # reabrir es más rápido y más efectivo que seguir esperando.
+            capture.release()
+            record['reintento'] = True
+            capture = cv2.VideoCapture(index, api)
+            if capture.isOpened():
+                if force_mjpg:
+                    capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+                capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+                deadline = clock() + timeout
+                while clock() < deadline and record['fotogramas'] < frames:
+                    ok, frame = capture.read()
+                    if ok and frame is not None and not frame_is_black(frame):
+                        if first is None:
+                            first = clock()
+                            record['segundos_primer_fotograma'] = round(first - started, 3)
+                        record['fotogramas'] += 1
+                        record['imagenes'].append(frame)
         record['ancho'] = round(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
         record['alto'] = round(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
         record['fourcc'] = decode_fourcc(capture.get(cv2.CAP_PROP_FOURCC))
@@ -76,7 +97,7 @@ def capture_one(cv2, index, api, width, height, fps, force_mjpg, frames=5,
 
 
 def capture_round(cv2, indices, api, width, height, fps, force_mjpg, frames=5,
-                  settle=0.15, clock=time.monotonic, sleep=time.sleep):
+                  settle=0.4, clock=time.monotonic, sleep=time.sleep, timeout=2.0):
     """Una vuelta completa por las tres cámaras, de a una."""
     started = clock()
     records = []
@@ -85,7 +106,7 @@ def capture_round(cv2, indices, api, width, height, fps, force_mjpg, frames=5,
             # Dar un respiro al driver entre cerrar una y abrir la siguiente.
             sleep(settle)
         records.append(capture_one(cv2, index, api, width, height, fps,
-                                   force_mjpg, frames, clock=clock))
+                                   force_mjpg, frames, timeout, clock=clock))
     return {'camaras': records, 'segundos_total': round(clock() - started, 3)}
 
 
@@ -99,6 +120,20 @@ def verdict(round_result, indices, budget=CYCLE_BUDGET) -> tuple:
                    if not record['fotogramas']]
         notes.append(f"No entregaron imagen: {missing}. Ni siquiera de a una, así que "
                      'el problema de esas cámaras no es la simultaneidad.')
+        black = [record['indice'] for record in round_result['camaras']
+                 if not record['fotogramas'] and record.get('negros')]
+        if black:
+            notes.append(
+                f'Las cámaras {black} sí entregaron fotogramas, pero todos negros. '
+                'Revisa que no tengan la tapa puesta y que haya luz sobre la pista; '
+                'una cámara apuntando a una zona oscura da exactamente esto.')
+        mute = [record['indice'] for record in round_result['camaras']
+                if not record['fotogramas'] and not record.get('negros')]
+        if mute:
+            notes.append(
+                f'Las cámaras {mute} abren pero no entregan NADA, ni negro. Prueba esa '
+                'cámara sola en el puerto nativo: si ahí tampoco entrega, está fallando '
+                'ella o su cable, y cambiarla es más rápido que seguir buscando.')
     if total > budget:
         notes.append(
             f'La vuelta completa tarda {total:.2f} s y el presupuesto es {budget:g} s. '
@@ -123,12 +158,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--indices', default='1,2,3')
     parser.add_argument('--backend', default='dshow')
-    parser.add_argument('--ancho', type=int, default=1280)
-    parser.add_argument('--alto', type=int, default=720)
+    parser.add_argument('--ancho', type=int, default=640,
+                        help='640×480 es suficiente: YOLO trabaja a 640 px')
+    parser.add_argument('--alto', type=int, default=480)
+    parser.add_argument('--espera', type=float, default=2.0,
+                        help='Segundos como máximo esperando fotogramas de cada cámara')
+    parser.add_argument('--respiro', type=float, default=0.4,
+                        help='Segundos entre cerrar una cámara y abrir la siguiente')
     parser.add_argument('--fps', type=int, default=None)
     parser.add_argument('--sin-mjpg', dest='force_mjpg', action='store_false',
                         default=True)
-    parser.add_argument('--fotogramas', type=int, default=5,
+    parser.add_argument('--fotogramas', type=int, default=3,
                         help='Fotogramas a tomar por cámara; de ellos sale la mejor vista')
     parser.add_argument('--vueltas', type=int, default=3,
                         help='Repeticiones, para ver si los tiempos son estables')
@@ -149,14 +189,21 @@ def main():
     rounds = []
     for number in range(1, args.vueltas + 1):
         result = capture_round(cv2, indices, api, args.ancho, args.alto, args.fps,
-                               args.force_mjpg, args.fotogramas)
+                               args.force_mjpg, args.fotogramas, args.respiro,
+                               timeout=args.espera)
         rounds.append(result)
         detail = ', '.join(
             f"{record['indice']}:{record['fotogramas']}f "
-            f"{record.get('segundos_total', 0):.2f}s"
+            f"abrir {record.get('segundos_abrir', 0):.2f}s "
+            f"1er {record.get('segundos_primer_fotograma', float('nan')):.2f}s "
+            f"total {record.get('segundos_total', 0):.2f}s"
+            f"{' REINTENTO' if record.get('reintento') else ''}"
+            f"{f" {record['negros']}negros" if record.get('negros') else ''}"
             for record in result['camaras'])
         mark = 'OK ' if result['segundos_total'] <= CYCLE_BUDGET else 'TARDE'
-        print(f"{mark} vuelta {number}: {result['segundos_total']:.2f} s  [{detail}]")
+        print(f"{mark} vuelta {number}: {result['segundos_total']:.2f} s")
+        for line in detail.split(', '):
+            print(f'       {line}')
         if args.guardar and number == 1:
             Path(args.guardar).mkdir(parents=True, exist_ok=True)
             for record in result['camaras']:
