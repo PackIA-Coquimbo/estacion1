@@ -211,16 +211,37 @@ def settings_from_args(args):
                          sharpness_ratio=args.burst_min_sharpness_ratio)
 
 
-def camera_ready(frame, now):
-    """Avoid starting the physical deadline on a stale or black startup frame."""
+STARTUP_BRIGHTNESS = 5.0
+
+
+def frame_brightness(frame):
     import numpy as np
+    return float(np.mean(frame.pixels[::32, ::32]))
+
+
+def camera_ready(frame, now, min_brightness=STARTUP_BRIGHTNESS):
+    """Avoid starting the physical deadline on a stale or black startup frame."""
     return (frame is not None and 0 <= now-frame.captured_at < .5
-            and float(np.mean(frame.pixels[::32, ::32])) > 5)
+            and frame_brightness(frame) > min_brightness)
 
 
-def cameras_ready(frames, now, cameras=CAMERAS):
+def not_ready_reason(frame, now, min_brightness=STARTUP_BRIGHTNESS):
+    """Por qué no arranca: sin señal, atrasada u oscura. Con el número medido."""
+    if frame is None:
+        return 'no entregó ningún fotograma'
+    age = now - frame.captured_at
+    if not 0 <= age < .5:
+        return f'su último fotograma tiene {age:.2f} s de antigüedad'
+    brightness = frame_brightness(frame)
+    return (f'su imagen tiene brillo {brightness:.1f} y se exige más de '
+            f'{min_brightness:g} (escala 0-255). Enciende luz sobre la pista, o baja '
+            'el mínimo con --brillo-arranque si quieres probar igual')
+
+
+def cameras_ready(frames, now, cameras=CAMERAS, min_brightness=STARTUP_BRIGHTNESS):
     """Listas las cámaras activas; con menos de tres, solo esas."""
-    return all(camera_ready(frames.get(camera), now) for camera in cameras)
+    return all(camera_ready(frames.get(camera), now, min_brightness)
+               for camera in cameras)
 
 
 def status_panel(lot, fruit, state, remaining, ready_count, incomplete_count, cameras_ok,
@@ -313,14 +334,19 @@ def live(args, runner):
             sources[camera] = LatestCamera(lambda i=index: open_camera(
                                     'opencv', i, args.capture_width, args.capture_height,
                                     None, api, force_mjpg)).start()
+            minimum = getattr(args, 'brillo_arranque', STARTUP_BRIGHTNESS)
             ready_by = time.monotonic() + 10.
+            frame = None
             while time.monotonic() < ready_by:
                 frame, error = sources[camera].snapshot()
-                if camera_ready(frame, time.monotonic()):
+                if camera_ready(frame, time.monotonic(), minimum):
                     break
                 time.sleep(.05)
             else:
-                raise RuntimeError(f'La cámara {index} no entregó imagen reciente y visible: {error}')
+                detail = not_ready_reason(frame, time.monotonic(), minimum)
+                raise RuntimeError(
+                    f'La cámara {index} ({camera}) no arrancó: {detail}.'
+                    + (f' Error del driver: {error}' if error else ''))
         session = args.evidence/'sesiones'/(args.lot+'.json')
         fruit = args.fruit
         if session.exists() and not args.fruit_explicit and runner.requests is None:
@@ -337,8 +363,10 @@ def live(args, runner):
                 if frame is not None:
                     frames[camera] = frame
                 errors[camera] = error
-            runner.allow_requests = (cameras_ready(frames, runner.clock(), runner.cameras)
-                                     and not any(errors.values()))
+            runner.allow_requests = (
+                cameras_ready(frames, runner.clock(), runner.cameras,
+                              getattr(args, 'brillo_arranque', STARTUP_BRIGHTNESS))
+                and not any(errors.values()))
             runner.poll(frames, errors)
             cycle = runner.cycle
             if cycle and runner.requests is not None:

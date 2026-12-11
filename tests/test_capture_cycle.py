@@ -277,3 +277,36 @@ class TwoCameraCycleTests(unittest.TestCase):
         frames = {'camara_0': Frame(1, 10.0, pixels), 'camara_1': Frame(1, 10.0, pixels)}
         self.assertTrue(cameras_ready(frames, 10.1, ('camara_0', 'camara_1')))
         self.assertFalse(cameras_ready(frames, 10.1, CAMERAS))
+
+
+class StartupBrightnessTests(unittest.TestCase):
+    """Por qué una cámara no arranca: hay que decir el número, no 'None'."""
+
+    def frame(self, level, age=0.1):
+        import numpy as np
+        from src.timed_capture import Frame
+        return Frame(1, 10.0 - age, np.full((64, 64, 3), level, dtype=np.uint8))
+
+    def test_a_dark_scene_is_named_with_its_measured_brightness(self):
+        from src.timed_capture import not_ready_reason
+
+        reason = not_ready_reason(self.frame(2), 10.0)
+        self.assertIn('brillo 2.0', reason)
+        self.assertIn('--brillo-arranque', reason)
+
+    def test_no_frame_at_all_is_a_different_message(self):
+        from src.timed_capture import not_ready_reason
+
+        self.assertIn('ningún fotograma', not_ready_reason(None, 10.0))
+
+    def test_a_stale_frame_is_a_different_message(self):
+        from src.timed_capture import not_ready_reason
+
+        self.assertIn('antigüedad', not_ready_reason(self.frame(120, age=3.0), 10.0))
+
+    def test_lowering_the_threshold_lets_a_dim_camera_start(self):
+        from src.timed_capture import camera_ready
+
+        dim = self.frame(3)
+        self.assertFalse(camera_ready(dim, 10.0))
+        self.assertTrue(camera_ready(dim, 10.0, min_brightness=1.0))

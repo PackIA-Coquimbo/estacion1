@@ -349,6 +349,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--descartar-fotogramas", type=int, default=0,
                         help="Fotogramas a descartar antes de cada lectura, para drivers que "
                              "ignoran el tamaño de buffer")
+    parser.add_argument("--brillo-arranque", dest="brillo_arranque", type=float,
+                        default=5.0,
+                        help="Brillo mínimo (0-255) exigido para dar por lista una "
+                             "cámara al arrancar. Bájalo si la sala está oscura")
     parser.add_argument("--backend", default=None,
                         help="Backend de captura: dshow, msmf, any. Usa el que indique "
                              "src.escanear_camaras si las cámaras no entregan imagen")
