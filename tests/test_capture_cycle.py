@@ -28,8 +28,10 @@ IMAGE = Image.new('RGB', (640, 480), (180, 100, 30))
 CONFIGS = {c: CaptureConfig(min_contrast=10) for c in CAMERAS}
 
 
-def selected_cycle(cameras=CAMERAS):
-    cycle = CaptureCycle('L1', 'N001', 0., capture_id='C1')
+def selected_cycle(cameras=CAMERAS, configured=None):
+    """`configured` son las cámaras de la estación; `cameras`, las que entregaron."""
+    cycle = CaptureCycle('L1', 'N001', 0., capture_id='C1',
+                         cameras=configured or CAMERAS)
     for camera in cameras:
         ticket = cycle.reserve(camera, 1, .5, .5)
         assert ticket is not None
@@ -340,3 +342,55 @@ class PreviewLayoutTests(unittest.TestCase):
                              camera_count=2)
         # La última columna no debe quedar pintada: indicaría texto cortado.
         self.assertTrue(np.array_equal(panel[:, -1], panel[:, -2]))
+
+
+class TwoCameraCompletenessTests(unittest.TestCase):
+    """Con dos cámaras configuradas, dos vistas son una captura COMPLETA."""
+
+    def two_camera_cycle(self):
+        from src.capture_cycle import CaptureCycle
+
+        cameras = ('camara_0', 'camara_1')
+        cycle = CaptureCycle('L', 'N001', 0.0, CycleSettings(), cameras=cameras)
+        self.assertEqual(cycle.cameras, cameras)
+        return cycle
+
+    def test_the_cycle_only_tracks_its_own_cameras(self):
+        cycle = self.two_camera_cycle()
+        self.assertEqual(sorted(cycle.candidates), ['camara_0', 'camara_1'])
+        self.assertNotIn('camara_2', cycle.counts)
+
+    def test_a_missing_third_camera_is_not_reported_as_missing(self):
+        cycle = self.two_camera_cycle()
+        self.assertEqual(cycle.missing_cameras, ['camara_0', 'camara_1'])
+        self.assertNotIn('camara_2', cycle.missing_cameras)
+
+    def test_two_views_make_a_complete_capture(self):
+        """Antes, dos vistas siempre daban capture_complete=false."""
+        import tempfile
+
+        cameras = ('camara_0', 'camara_1')
+        data = snapshot(selected_cycle(cameras=cameras, configured=cameras),
+                        {c: CONFIGS[c] for c in cameras}, 'test')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            prepare_capture(data, root / 'out', root / 'ev', clock=lambda: 3.1)
+            manifest = next((root / 'out').rglob('naranja*.json'))
+            metadata = json.loads(manifest.read_text(encoding='utf-8'))
+        self.assertEqual(metadata['camaras_esperadas'], list(cameras))
+        self.assertEqual(metadata['missing_cameras'], [])
+        self.assertFalse(metadata['vistas_incompletas'])
+        self.assertEqual(len(metadata['vistas']), 2)
+
+    def test_three_configured_cameras_still_require_three_views(self):
+        """Si la estación tiene tres, dos vistas siguen siendo incompletas."""
+        import tempfile
+
+        data = snapshot(selected_cycle(cameras=('camara_0', 'camara_1')),
+                        CONFIGS, 'test')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = prepare_capture(data, root / 'out', root / 'ev',
+                                     clock=lambda: 3.1)
+        self.assertFalse(result['capture_complete'])
+        self.assertEqual(result['result_payload']['missing_cameras'], ['camara_2'])

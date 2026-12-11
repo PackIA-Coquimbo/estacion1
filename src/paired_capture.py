@@ -783,12 +783,16 @@ def main() -> int:
             settings_from_args(args)
             if args.collect_training or args.auto or args.detector != 'yolo':
                 raise ValueError('--timed-cycle usa YOLO y disparo de ciclo; no combinar con --auto o --collect-training')
-            if not (args.image_3 if args.image else args.camera_3 is not None):
-                # E2 espera tres vistas, pero impedir el arranque deja la estación
-                # inutilizable cuando una cámara no responde. Se avisa y se sigue.
-                print('ADVERTENCIA: el ciclo está pensado para tres cámaras y hay '
-                      'menos. Los paquetes van a quedar incompletos: sirve para '
-                      'probar el flujo, no para entregar a E2.')
+            configured = (sum(1 for path in (args.image, args.image_2, args.image_3) if path)
+                          if args.image else
+                          sum(1 for index in (args.camera, args.camera_2, args.camera_3)
+                              if index is not None))
+            if configured < 1:
+                raise ValueError('El ciclo requiere al menos una cámara o imagen')
+            if configured < 3:
+                print(f'Estación configurada con {configured} cámaras. El contrato con '
+                      'E2 define tres vistas: acuérdalo con ese equipo antes de '
+                      'entregar en producción.')
             if not 1 <= args.inference_threads <= 32:
                 raise ValueError('--inference-threads debe estar entre 1 y 32')
             if args.max_cycles < 1:

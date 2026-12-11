@@ -22,9 +22,17 @@ def validate_result(payload):
         if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value) or value < 0:
             raise ValueError(f'Latencia no válida: {field}')
     images = payload['images']
-    if (payload['camera_count'] != 3 or payload['expected_images'] != 3 or len(images) != 3
-            or {image['camera_id'] for image in images} != set(CAMERAS)):
-        raise ValueError('Se requieren tres registros de cámara diferentes')
+    # El número de cámaras lo fija la estación, no esta validación: con dos
+    # conectadas, exigir tres aquí deja toda captura marcada como inválida.
+    expected = payload['camera_count']
+    if (not isinstance(expected, int) or isinstance(expected, bool)
+            or not 1 <= expected <= len(CAMERAS)):
+        raise ValueError('camera_count debe ser un número de cámaras válido')
+    identifiers = {image['camera_id'] for image in images}
+    if (payload['expected_images'] != expected or len(images) != expected
+            or len(identifiers) != expected or not identifiers <= set(CAMERAS)):
+        raise ValueError(
+            f'Se requieren {expected} registros de cámara diferentes y conocidos')
     valid = 0
     missing = []
     for image in images:
@@ -45,6 +53,6 @@ def validate_result(payload):
         raise ValueError('capture_complete debe ser booleano')
     if payload['capture_complete'] != (payload['capture_status'] == 'READY'):
         raise ValueError('Una captura incompleta no puede estar READY')
-    if payload['capture_complete'] and valid != 3:
-        raise ValueError('READY requiere tres imágenes válidas')
+    if payload['capture_complete'] and valid != expected:
+        raise ValueError(f'READY requiere {expected} imágenes válidas')
     return payload

@@ -65,10 +65,6 @@ class CycleRunner:
             raise ValueError(f'Cámaras desconocidas en el ciclo: {sorted(unknown)}'
                              if unknown else 'El ciclo requiere al menos una cámara')
         self.cameras = tuple(camera for camera in CAMERAS if camera in configs)
-        if len(self.cameras) < len(CAMERAS):
-            faltan = [camera for camera in CAMERAS if camera not in configs]
-            print(f'ADVERTENCIA: el ciclo corre sin {", ".join(faltan)}. Cada captura '
-                  'va a quedar con capture_complete=false y E2 no la va a aceptar.')
         self.clock, self.configs = clock, configs
         self.output, self.evidence, self.model_version = Path(output), Path(evidence), model_version
         self.settings = settings or CycleSettings()
@@ -103,7 +99,8 @@ class CycleRunner:
         if (self.cycle is not None and self.cycle.lot_id == lot_id and self.cycle.fruit_id == fruit_id
                 and self.cycle.result is None):
             raise RuntimeError('Espera el resultado del guardado antes de reintentar la misma naranja')
-        self.cycle = CaptureCycle(lot_id, fruit_id, self.clock(), self.settings, capture_id)
+        self.cycle = CaptureCycle(lot_id, fruit_id, self.clock(), self.settings,
+                                  capture_id, self.cameras)
         self.save_enqueued, self.reported_errors = False, set()
         self.evaluator.set_cycle(self.cycle.capture_id)
         return self.cycle
@@ -363,6 +360,8 @@ def live(args, runner):
         print('C: iniciar/reintentar ciclo de 4s | N: siguiente naranja física | Q: guardar y salir')
         print('Solo local. La señal real de cinta y el transporte se conectan por contrato.')
         announced = None
+        window = f'PackIA - Ciclo de {len(runner.cameras)} camaras'
+        loop_errors = 0
         while True:
             frames, errors = {}, {}
             for camera, source in sources.items():
@@ -414,9 +413,9 @@ def live(args, runner):
                                  width=display.shape[1],
                                  camera_count=len(runner.cameras))
             display = cv2.vconcat((display, panel))
-            cv2.imshow(f'PackIA - Ciclo de {len(runner.cameras)} camaras', display)
+            cv2.imshow(window, display)
             key = cv2.waitKey(15) & 0xff
-            if key in (ord('q'), 27) or cv2.getWindowProperty('PackIA - Ciclo de tres camaras', cv2.WND_PROP_VISIBLE) < 1:
+            if key in (ord('q'), 27) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                 return 0
             if key == ord('c'):
                 try:
@@ -424,7 +423,8 @@ def live(args, runner):
                         if runner.allow_requests:
                             runner.start(args.lot, fruit)
                         else:
-                            print('Espera tres cámaras con imagen reciente; el ciclo aún no inicia')
+                            print(f'Espera {len(runner.cameras)} cámaras con imagen '
+                                  'reciente; el ciclo aún no inicia')
                     else:
                         print('Esperando evento en la bandeja de prueba; C no cambia su identidad')
                 except RuntimeError as exc:
