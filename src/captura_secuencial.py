@@ -24,14 +24,14 @@ CYCLE_BUDGET = 4.0
 
 
 def capture_one(cv2, index, api, width, height, fps, force_mjpg, frames=5,
-                timeout=2.0, clock=time.monotonic, reopen=True):
+                timeout=2.0, clock=time.monotonic, reopen=True, black_level=6.0):
     """Abre, toma fotogramas y cierra. Devuelve los tiempos de cada etapa."""
     from .camera_bringup import decode_fourcc, frame_is_black
 
     started = clock()
     capture = None
     record = {'indice': index, 'abrio': False, 'fotogramas': 0,
-              'negros': 0, 'imagenes': []}
+              'negros': 0, 'imagenes': [], 'brillos': []}
     try:
         capture = cv2.VideoCapture(index, api)
         record['segundos_abrir'] = round(clock() - started, 3)
@@ -52,7 +52,11 @@ def capture_one(cv2, index, api, width, height, fps, force_mjpg, frames=5,
             if not ok or frame is None:
                 record['lecturas_fallidas'] = record.get('lecturas_fallidas', 0) + 1
                 continue
-            if frame_is_black(frame):
+            try:
+                record['brillos'].append(round(float(frame.mean()), 1))
+            except Exception:
+                pass
+            if frame_is_black(frame, black_level):
                 record['negros'] += 1
                 continue
             if first is None:
@@ -80,6 +84,10 @@ def capture_one(cv2, index, api, width, height, fps, force_mjpg, frames=5,
                             record['segundos_primer_fotograma'] = round(first - started, 3)
                         record['fotogramas'] += 1
                         record['imagenes'].append(frame)
+        if record['brillos']:
+            record['brillo_maximo'] = max(record['brillos'])
+            record['brillo_medio'] = round(sum(record['brillos'])
+                                           / len(record['brillos']), 1)
         record['ancho'] = round(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
         record['alto'] = round(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
         record['fourcc'] = decode_fourcc(capture.get(cv2.CAP_PROP_FOURCC))
@@ -97,7 +105,8 @@ def capture_one(cv2, index, api, width, height, fps, force_mjpg, frames=5,
 
 
 def capture_round(cv2, indices, api, width, height, fps, force_mjpg, frames=5,
-                  settle=0.4, clock=time.monotonic, sleep=time.sleep, timeout=2.0):
+                  settle=0.4, clock=time.monotonic, sleep=time.sleep, timeout=2.0,
+                  black_level=6.0):
     """Una vuelta completa por las tres cámaras, de a una."""
     started = clock()
     records = []
@@ -106,7 +115,8 @@ def capture_round(cv2, indices, api, width, height, fps, force_mjpg, frames=5,
             # Dar un respiro al driver entre cerrar una y abrir la siguiente.
             sleep(settle)
         records.append(capture_one(cv2, index, api, width, height, fps,
-                                   force_mjpg, frames, timeout, clock=clock))
+                                   force_mjpg, frames, timeout, clock=clock,
+                                   black_level=black_level))
     return {'camaras': records, 'segundos_total': round(clock() - started, 3)}
 
 
@@ -120,13 +130,20 @@ def verdict(round_result, indices, budget=CYCLE_BUDGET) -> tuple:
                    if not record['fotogramas']]
         notes.append(f"No entregaron imagen: {missing}. Ni siquiera de a una, así que "
                      'el problema de esas cámaras no es la simultaneidad.')
-        black = [record['indice'] for record in round_result['camaras']
+        black = [record for record in round_result['camaras']
                  if not record['fotogramas'] and record.get('negros')]
         if black:
+            detail = ', '.join(
+                f"{record['indice']} (brillo máx {record.get('brillo_maximo', '?')})"
+                for record in black)
             notes.append(
-                f'Las cámaras {black} sí entregaron fotogramas, pero todos negros. '
-                'Revisa que no tengan la tapa puesta y que haya luz sobre la pista; '
-                'una cámara apuntando a una zona oscura da exactamente esto.')
+                f'Entregaron imagen pero toda negra: {detail}. En una escala de 0 a '
+                '255, un brillo bajo 6 se descarta. Esa cámara FUNCIONA: lo que pasa '
+                'es que no hay luz suficiente donde apunta.')
+            notes.append(
+                'Prueba lo más rápido: enciende la luz de la sala o apunta la linterna '
+                'del teléfono a esa cámara y vuelve a correr. Si el brillo sube, el '
+                'problema era iluminación y no USB.')
         mute = [record['indice'] for record in round_result['camaras']
                 if not record['fotogramas'] and not record.get('negros')]
         if mute:
@@ -174,6 +191,9 @@ def main():
                         help='Repeticiones, para ver si los tiempos son estables')
     parser.add_argument('--guardar', type=Path, default=Path('logs/secuencial'),
                         help='Carpeta donde dejar una foto de cada cámara')
+    parser.add_argument('--nivel-negro', type=float, default=6.0,
+                        help='Brillo medio (0-255) bajo el cual se descarta el '
+                             'fotograma por negro')
     parser.add_argument('--informe', type=Path, default=None)
     args = parser.parse_args()
 
@@ -190,7 +210,7 @@ def main():
     for number in range(1, args.vueltas + 1):
         result = capture_round(cv2, indices, api, args.ancho, args.alto, args.fps,
                                args.force_mjpg, args.fotogramas, args.respiro,
-                               timeout=args.espera)
+                               timeout=args.espera, black_level=args.nivel_negro)
         rounds.append(result)
         detail = ', '.join(
             f"{record['indice']}:{record['fotogramas']}f "
@@ -213,6 +233,7 @@ def main():
                     print(f'      {path}')
         for record in result['camaras']:
             record.pop('imagenes', None)
+            record.pop('brillos', None)
 
     best = min(rounds, key=lambda item: item['segundos_total'])
     ok, notes = verdict(best, indices)

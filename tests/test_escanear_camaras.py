@@ -620,8 +620,9 @@ class SequentialRecoveryTests(unittest.TestCase):
                                640, 480, None, True, frames=1, settle=0,
                                sleep=lambda s: None, timeout=0.05)
         _, notes = verdict(result, [1, 2, 3])
-        self.assertTrue(any('todos negros' in note for note in notes))
+        self.assertTrue(any('toda negra' in note for note in notes))
         self.assertTrue(any('luz' in note for note in notes))
+        self.assertTrue(any('brillo máx' in note for note in notes))
 
     def test_a_silent_camera_is_suggested_to_be_tested_alone(self):
         from src.captura_secuencial import capture_round, verdict
@@ -636,3 +637,34 @@ class SequentialRecoveryTests(unittest.TestCase):
         joined = '\n'.join(notes)
         self.assertIn('ni negro', joined)
         self.assertIn('puerto nativo', joined)
+
+
+class BrightnessReportTests(unittest.TestCase):
+    """Decir el brillo medido, no suponer por qué un fotograma salió negro."""
+
+    def test_the_measured_brightness_is_reported(self):
+        from src.captura_secuencial import capture_one
+
+        class Dim(FakeCapture):
+            def read(self):
+                return True, np.full((48, 64, 3), 3, dtype=np.uint8)
+
+        record = capture_one(FakeCv2(lambda index, api: Dim()), 2, 0, 640, 480,
+                             None, True, frames=1, timeout=0.1, reopen=False)
+        self.assertEqual(record['fotogramas'], 0)
+        self.assertAlmostEqual(record['brillo_maximo'], 3.0, places=1)
+
+    def test_lowering_the_black_threshold_accepts_a_dim_frame(self):
+        from src.captura_secuencial import capture_one
+
+        class Dim(FakeCapture):
+            def read(self):
+                return True, np.full((48, 64, 3), 4, dtype=np.uint8)
+
+        strict = capture_one(FakeCv2(lambda index, api: Dim()), 2, 0, 640, 480,
+                             None, True, frames=1, timeout=0.1, reopen=False)
+        lenient = capture_one(FakeCv2(lambda index, api: Dim()), 2, 0, 640, 480,
+                              None, True, frames=1, timeout=0.1, reopen=False,
+                              black_level=1.0)
+        self.assertEqual(strict['fotogramas'], 0)
+        self.assertEqual(lenient['fotogramas'], 1)
