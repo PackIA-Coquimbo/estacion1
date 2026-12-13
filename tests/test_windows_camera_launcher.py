@@ -11,13 +11,13 @@ class CameraLauncherTests(unittest.TestCase):
         with patch("src.windows_camera_launcher.discover_cameras", return_value=[(0, "Cam 0"), (1, "Cam 1"), (2, "Cam 2")]), \
              patch("src.windows_camera_launcher.subprocess.call", return_value=0) as run_mock:
             with patch("builtins.input", side_effect=["", ""]):
-                self.assertEqual(main([]), 0)
+                self.assertEqual(main(["--cameras", "3"]), 0)
             command = run_mock.call_args.args[0]
             self.assertIn("--auto", command)
             self.assertIn("--camera-2", command)
             self.assertIn("--camera-3", command)
             with patch("builtins.input", side_effect=["Lote_X", "n"]):
-                self.assertEqual(main([]), 0)
+                self.assertEqual(main(["--cameras", "3"]), 0)
             command = run_mock.call_args.args[0]
             self.assertNotIn("--auto", command)
             self.assertIn("Lote_X", command)
@@ -95,7 +95,7 @@ class CameraLauncherTests(unittest.TestCase):
              patch("src.windows_camera_launcher.subprocess.call", return_value=0) as run_mock, \
              redirect_stdout(io.StringIO()), \
              patch("builtins.input", side_effect=["3", "0", "2", "Lote_USB", ""]):
-            self.assertEqual(main(["--choose-cameras", "--preview"]), 0)
+            self.assertEqual(main(["--cameras", "3", "--choose-cameras", "--preview"]), 0)
         preview_mock.assert_called_once()
         command = run_mock.call_args.args[0]
         self.assertEqual(command[:11], [
@@ -134,11 +134,47 @@ class TwoCameraLauncherTests(unittest.TestCase):
         self.assertIn('--camera-2', commands[0])
         self.assertNotIn('--camera-3', commands[0])
 
-    def test_three_cameras_remain_the_default(self):
+    def test_two_cameras_are_the_default(self):
+        """El montaje admite dos cámaras USB directas, no tres por hub.
+
+        El default manda: si hay que acordarse de escribir --cameras 2, el día
+        de la prueba se arranca con tres y la estación no entrega.
+        """
         code, commands = self.run_launcher(
+            ['--timed-cycle'], [(0, 'A'), (1, 'B')])
+        self.assertEqual(code, 0)
+        self.assertIn('--camera-2', commands[0])
+        self.assertNotIn('--camera-3', commands[0])
+
+    def test_useless_input_gives_up_instead_of_hanging(self):
+        """Sin tope, un .bat sin consola interactiva gira para siempre."""
+        code, _ = self.run_launcher(
             ['--timed-cycle'], [(0, 'A'), (1, 'B'), (2, 'C')])
+        self.assertEqual(code, 1)
+
+    def test_three_cameras_still_available_on_request(self):
+        """Dejar de ser el default no es dejar de existir."""
+        code, commands = self.run_launcher(
+            ['--timed-cycle', '--cameras', '3'], [(0, 'A'), (1, 'B'), (2, 'C')])
         self.assertEqual(code, 0)
         self.assertIn('--camera-3', commands[0])
+
+    def test_the_integrated_webcam_is_left_out(self):
+        """El fallo real del montaje: la webcam del notebook como vista 1."""
+        code, commands = self.run_launcher(
+            ['--timed-cycle'],
+            [(0, 'HP TrueVision HD Camera'), (1, 'USB2.0 Camera'), (2, 'USB2.0 Camera')])
+        self.assertEqual(code, 0)
+        self.assertEqual(commands[0][commands[0].index('--camera') + 1], '1')
+        self.assertEqual(commands[0][commands[0].index('--camera-2') + 1], '2')
+
+    def test_pinned_indices_skip_the_prompt(self):
+        code, commands = self.run_launcher(
+            ['--timed-cycle', '--indices', '2,1'],
+            [(0, 'A'), (1, 'B'), (2, 'C')])
+        self.assertEqual(code, 0)
+        self.assertEqual(commands[0][commands[0].index('--camera') + 1], '2')
+        self.assertEqual(commands[0][commands[0].index('--camera-2') + 1], '1')
 
     def test_the_cycle_still_refuses_training_collection(self):
         with self.assertRaises(SystemExit), redirect_stdout(io.StringIO()):
@@ -152,3 +188,44 @@ class TwoCameraLauncherTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn('--multi-fruta', commands[0])
         self.assertIn('--sin-autofoco', commands[0])
+
+
+class AutomaticLauncherTests(unittest.TestCase):
+    """Doble clic y a escanear: sin preguntar el lote ni nada."""
+
+    def run_launcher(self, argv, detected=((1, 'USB2.0 Camera'), (2, 'USB2.0 Camera'))):
+        commands = []
+        with patch('src.windows_camera_launcher.discover_cameras', lambda: list(detected)), \
+             patch('src.windows_camera_launcher.subprocess.call',
+                   lambda command, *a, **k: commands.append(command) or 0), \
+             patch('builtins.input', side_effect=AssertionError('no debe preguntar nada')), \
+             redirect_stdout(io.StringIO()):
+            code = main(argv)
+        return code, commands
+
+    def test_automatico_no_pregunta_y_activa_el_ciclo_automatico(self):
+        code, commands = self.run_launcher(['--timed-cycle', '--automatico'])
+        self.assertEqual(code, 0)
+        command = commands[0]
+        self.assertIn('--auto-ciclo', command)
+        lot = command[command.index('--lot') + 1]
+        self.assertTrue(lot.startswith('Lote_'), lot)
+
+    def test_lote_dado_se_respeta(self):
+        _, commands = self.run_launcher(['--timed-cycle', '--automatico', '--lote', 'Demo'])
+        self.assertEqual(commands[0][commands[0].index('--lot') + 1], 'Demo')
+
+    def test_manual_gana_sobre_automatico(self):
+        with patch('src.windows_camera_launcher.discover_cameras',
+                   lambda: [(1, 'A'), (2, 'B')]), \
+             patch('src.windows_camera_launcher.subprocess.call', return_value=0) as call, \
+             patch('builtins.input', return_value=''), redirect_stdout(io.StringIO()):
+            main(['--timed-cycle', '--automatico', '--manual'])
+        self.assertNotIn('--auto-ciclo', call.call_args.args[0])
+
+    def test_lo_extra_del_bat_llega_a_la_estacion(self):
+        _, commands = self.run_launcher(
+            ['--timed-cycle', '--automatico', '--enviar-e5', 'http://192.168.0.10:8000',
+             '--e5-vistas', 'todas'])
+        self.assertIn('--enviar-e5', commands[0])
+        self.assertEqual(commands[0][commands[0].index('--e5-vistas') + 1], 'todas')

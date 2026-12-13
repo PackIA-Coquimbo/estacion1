@@ -16,17 +16,138 @@ equipo esté escuchando; esto solo verifica el transporte.
 """
 
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import socket
+import subprocess
+import sys
 import time
 import uuid
 
 # Tamaño típico de una vista JPEG 480x640 de la estación. Probar con 1 KB no
 # dice nada: lo que puede fallar sobre red es el volumen real.
 TYPICAL_VIEW_BYTES = 90_000
-VIEWS_PER_CAPTURE = 3
+# El montaje entrega una foto por cámara y usa dos cámaras.
+VIEWS_PER_CAPTURE = 2
+
+
+# Direcciones acordadas en el plan de red del proyecto. El switch lo administra
+# E5; esta estación es la .11 y E2 la .12. Son el punto de partida del
+# diagnóstico, no una verdad: si el router entrega otra cosa, el informe lo dice.
+LAN_PREFIX = '192.168.0.'
+EXPECTED_SELF = '192.168.0.11'
+PROJECT_HOSTS = (
+    ('192.168.0.1', 'router / switch'),
+    ('192.168.0.10', 'estación 5'),
+    ('192.168.0.12', 'estación 2'),
+)
+
+
+def local_addresses() -> list[str]:
+    """IPv4 propias, sin depender de que haya salida a internet.
+
+    `gethostbyname` devuelve una sola dirección y en Windows suele ser la del
+    adaptador equivocado cuando hay Wi-Fi y cable a la vez, que es justo el caso
+    de esta estación. Por eso se consulta la lista completa.
+    """
+    found = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            address = info[4][0]
+            if address not in found:
+                found.append(address)
+    except socket.gaierror:
+        pass
+    # Un socket UDP no envía nada, pero obliga al sistema a elegir el adaptador
+    # con el que saldría hacia la LAN; delata el cable aunque el nombre del
+    # equipo no resuelva.
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect((LAN_PREFIX + '1', 9))
+        address = probe.getsockname()[0]
+        if address not in found:
+            found.append(address)
+    except OSError:
+        pass
+    finally:
+        probe.close()
+    return found
+
+
+def ping(host: str, timeout_ms: int = 1000, runner=subprocess.run) -> dict:
+    """ICMP, porque una estación puede estar en la red sin ningún puerto abierto.
+
+    `check_host` pregunta por un servicio; esto pregunta solo si el equipo
+    contesta. Distinguirlo evita el diagnóstico equivocado de dar por ausente a
+    una máquina encendida cuyo servidor todavía no arrancó.
+    """
+    result = {'host': host, 'responde': False}
+    if sys.platform.startswith('win'):
+        command = ['ping', '-n', '1', '-w', str(timeout_ms), host]
+    else:
+        command = ['ping', '-c', '1', '-W', str(max(1, timeout_ms // 1000)), host]
+    try:
+        completed = runner(command, capture_output=True, text=True,
+                           timeout=timeout_ms / 1000 + 4)
+    except (OSError, subprocess.SubprocessError) as error:
+        result['error'] = str(error)
+        return result
+    output = (completed.stdout or '') + (completed.stderr or '')
+    # El código de salida de ping en Windows es 0 incluso cuando contesta
+    # "Host de destino inaccesible", así que se mira también el texto.
+    unreachable = ('inaccesible' in output.casefold()
+                   or 'unreachable' in output.casefold())
+    result['responde'] = completed.returncode == 0 and not unreachable
+    match = re.search(r'(?:tiempo|time)[=<]\s*(\d+)', output, re.IGNORECASE)
+    if match:
+        result['ms'] = int(match.group(1))
+    return result
+
+
+def diagnose_lan(hosts=PROJECT_HOSTS, addresses=None, pinger=ping) -> dict:
+    """Lo primero que hay que saber con el cable recién puesto: ¿qué IP tengo?"""
+    addresses = local_addresses() if addresses is None else list(addresses)
+    on_lan = [address for address in addresses if address.startswith(LAN_PREFIX)]
+    report = {'direcciones_propias': addresses, 'en_la_lan': on_lan,
+              'ip_esperada': EXPECTED_SELF, 'es_la_ip_esperada': EXPECTED_SELF in addresses,
+              'equipos': [], 'observaciones': []}
+
+    if not addresses:
+        report['observaciones'].append(
+            'No se pudo leer ninguna IPv4 propia. Revisa que el cable esté puesto en '
+            'el switch y que el adaptador Ethernet esté habilitado.')
+    elif not on_lan:
+        apipa = [a for a in addresses if a.startswith('169.254.')]
+        if apipa:
+            report['observaciones'].append(
+                f'La dirección {apipa[0]} es de autoasignación: hay cable pero nadie '
+                'entregó IP. Enciende el router del switch o fija la IP a mano '
+                f'({EXPECTED_SELF}, máscara 255.255.255.0, puerta {LAN_PREFIX}1).')
+        else:
+            report['observaciones'].append(
+                f'Ninguna de tus direcciones ({", ".join(addresses)}) está en la red '
+                f'{LAN_PREFIX}0/24 del proyecto. Si estás por Wi-Fi, el cable no tomó '
+                'IP todavía.')
+    elif not report['es_la_ip_esperada']:
+        report['observaciones'].append(
+            f'Estás en la red correcta como {on_lan[0]}, no como {EXPECTED_SELF}. '
+            'Funciona igual para probar, pero avisa a E5 la IP real o pide que '
+            'registren la MAC de este equipo para que te asigne siempre la misma.')
+
+    for host, label in hosts:
+        measured = dict(pinger(host))
+        measured['rol'] = label
+        report['equipos'].append(measured)
+        if not measured['responde']:
+            report['observaciones'].append(
+                f'No contesta {host} ({label}). Si es la estación 5, puede estar '
+                'apagada o su Raspberry no haber arrancado; el switch sigue '
+                'pasando tráfico igual.')
+    report['listo'] = bool(on_lan)
+    return report
 
 
 def check_channel(channel, payload_bytes=TYPICAL_VIEW_BYTES,
@@ -126,7 +247,7 @@ def verdict(channel_result, lock_result, host_results, budget_ms=1000.0) -> tupl
         estimated = channel_result.get('ms_por_captura_estimado', 0)
         if estimated > budget_ms:
             notes.append(
-                f'Escribir las tres vistas tarda ~{estimated:.0f} ms sobre la red. '
+                f'Escribir las vistas tarda ~{estimated:.0f} ms sobre la red. '
                 'Va después del ciclo de 4 s, pero si la cinta no espera, conviene '
                 'entregar en segundo plano.')
     if lock_result is not None and not lock_result['ok']:
@@ -158,10 +279,22 @@ def main():
     parser.add_argument('--bytes-por-vista', dest='payload', type=int,
                         default=TYPICAL_VIEW_BYTES)
     parser.add_argument('--informe', type=Path, default=None)
+    parser.add_argument('--sin-lan', action='store_true',
+                        help='Omitir el diagnóstico de LAN (IP propia y equipos del proyecto)')
     args = parser.parse_args()
 
-    if not args.canal and not args.host:
-        parser.error('Indica --canal, --host o ambos')
+    lan = None
+    if not args.sin_lan:
+        print('Diagnóstico de LAN…')
+        lan = diagnose_lan()
+        print(f"  IPv4 propias: {', '.join(lan['direcciones_propias']) or 'ninguna'}")
+        for equipo in lan['equipos']:
+            estado = 'responde' if equipo['responde'] else 'sin respuesta'
+            detalle = f" ({equipo['ms']} ms)" if equipo.get('ms') is not None else ''
+            print(f"  {equipo['host']:<14} {equipo['rol']:<18} {estado}{detalle}")
+        for nota in lan['observaciones']:
+            print(f'  - {nota}')
+        print()
 
     channel_result = lock_result = None
     if args.canal:
@@ -183,14 +316,22 @@ def main():
         print(json.dumps(measured, ensure_ascii=False))
 
     ready, notes = verdict(channel_result, lock_result, host_results)
+    if lan is not None and not lan['listo']:
+        # Sin IP en la red del proyecto no hay nada que entregar, por muy bien
+        # que se comporte una carpeta local.
+        ready = False
+        notes = lan['observaciones'] + notes
+    if channel_result is None and not host_results:
+        notes.append('Solo se revisó la LAN. Para probar la entrega agrega '
+                     '--canal (carpeta de E2) o --host 192.168.0.10:8000.')
     print('\n' + ('TRANSPORTE LISTO' if ready else 'TRANSPORTE NO LISTO'))
     for note in notes:
         print(f'- {note}')
     if args.informe:
         args.informe.parent.mkdir(parents=True, exist_ok=True)
         args.informe.write_text(json.dumps(
-            {'canal': channel_result, 'bloqueo': lock_result, 'hosts': host_results,
-             'listo': ready, 'observaciones': notes},
+            {'lan': lan, 'canal': channel_result, 'bloqueo': lock_result,
+             'hosts': host_results, 'listo': ready, 'observaciones': notes},
             ensure_ascii=False, indent=2), encoding='utf-8')
         print(f'Informe guardado en {args.informe}')
     return 0 if ready else 1

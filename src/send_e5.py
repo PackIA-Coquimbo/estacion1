@@ -236,7 +236,7 @@ def main(argv=None):
     parser.add_argument('--vistas', choices=('todas', 'mejor'), default='mejor',
                         help="Imágenes a subir a E5, que son opcionales y solo para su "
                              "trazabilidad. 'mejor' (por defecto) sube la más nítida; "
-                             "'todas' sube una por cámara. Las tres vistas que E2 necesita "
+                             "'todas' sube una por cámara. Las vistas que E2 necesita "
                              "NO van por aquí: E5 no reenvía a E2")
     args = parser.parse_args(argv)
     try:

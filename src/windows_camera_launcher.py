@@ -48,6 +48,39 @@ def discover_cameras() -> list[tuple[int, str]]:
     return cameras
 
 
+# Nombres con que Windows suele presentar la cámara del propio notebook. El
+# montaje apunta a la cinta con cámaras USB externas, así que la integrada solo
+# puede estorbar: si se cuela, una de las dos vistas enviadas a E2 es el techo
+# de la sala. Se excluye por nombre y se informa, nunca en silencio.
+INTEGRATED_HINTS = ('integrated', 'truevision', 'wide vision', 'built-in', 'builtin',
+                    'facetime', 'internal camera', 'hp hd camera')
+
+
+def is_integrated(name: str) -> bool:
+    lowered = name.casefold()
+    return any(hint in lowered for hint in INTEGRATED_HINTS)
+
+
+def drop_integrated(cameras: list[tuple[int, str]], count: int) -> list[tuple[int, str]]:
+    """Dejar fuera la webcam del notebook, salvo que sin ella no alcancen.
+
+    Si al excluirla quedan menos de las necesarias, se devuelve la lista
+    completa: más vale que el operador elija a mano que abortar el arranque a
+    minutos de una prueba.
+    """
+    kept = [entry for entry in cameras if not is_integrated(entry[1])]
+    dropped = [entry for entry in cameras if is_integrated(entry[1])]
+    if not dropped:
+        return cameras
+    if len(kept) < count:
+        print(f'Se detectó la cámara integrada ({dropped[0][1]}) pero sin ella solo '
+              f'quedan {len(kept)} cámaras y se piden {count}: se deja en la lista.')
+        return cameras
+    for index, name in dropped:
+        print(f'Se excluye la cámara integrada del notebook: {index}: {name}')
+    return kept
+
+
 def preview_cameras(cameras: list[tuple[int, str]]) -> None:
     """Muestra una foto rápida con el índice de cada cámara para distinguirlas aunque cambien de USB."""
     import cv2
@@ -89,6 +122,27 @@ def preview_cameras(cameras: list[tuple[int, str]]) -> None:
         pass
 
 
+def parse_indices(raw: str, count: int) -> tuple[int, ...]:
+    """Leer los índices que el operador fijó, sin tocar la cámara todavía.
+
+    Fijar los índices a mano es la forma fiable de dejar fuera la webcam
+    integrada: el orden en que Windows enumera las cámaras USB cambia entre
+    arranques, y basta un reinicio para que la integrada quede primera.
+    """
+    pieces = [piece.strip() for piece in raw.replace(';', ',').split(',')]
+    pieces = [piece for piece in pieces if piece]
+    if not all(piece.isdecimal() for piece in pieces):
+        raise ValueError(f'--indices espera números separados por coma, no {raw!r}')
+    indices = tuple(int(piece) for piece in pieces)
+    if len(indices) != count:
+        raise ValueError(
+            f'--indices trae {len(indices)} índices y --cameras pide {count}. '
+            f'Usa --cameras {len(indices)} o corrige la lista')
+    if len(set(indices)) != len(indices):
+        raise ValueError(f'--indices repite un índice: {raw!r}')
+    return indices
+
+
 def select_cameras(cameras: list[tuple[int, str]], count: int = 3, choose: bool = False) -> tuple[int, ...]:
     if not 1 <= count <= 3:
         raise ValueError("La cantidad de cámaras debe estar entre 1 y 3.")
@@ -109,8 +163,17 @@ def select_cameras(cameras: list[tuple[int, str]], count: int = 3, choose: bool 
 
     selected = []
     available_indices = [index for index, _ in cameras]
+    # Un `while True` aquí se cuelga para siempre si la entrada no es
+    # interactiva: un .bat con doble clic puede devolver cadena vacía sin
+    # parar, y el proceso queda girando sin que nadie lo vea.
+    attempts_left = 10 * count
     for position in range(1, count + 1):
         while True:
+            if attempts_left <= 0:
+                raise RuntimeError(
+                    "No se recibió una selección de cámaras válida. Arranca con "
+                    "--indices (por ejemplo --indices 1,2) para fijarlas sin preguntar.")
+            attempts_left -= 1
             choice = input(f"Índice de la cámara USB externa {position}: ").strip()
             if (choice.isdecimal() and int(choice) in available_indices
                     and int(choice) not in selected):
@@ -122,8 +185,18 @@ def select_cameras(cameras: list[tuple[int, str]], count: int = 3, choose: bool 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Lanzador multicámara de estación 1 en Windows")
-    parser.add_argument("--cameras", type=int, choices=(1, 2, 3), default=3,
-                        help="Cantidad de cámaras USB a usar (por defecto 3)")
+    parser.add_argument("--cameras", type=int, choices=(1, 2, 3), default=2,
+                        help="Cantidad de cámaras USB a usar (por defecto 2, el montaje actual)")
+    parser.add_argument("--automatico", action="store_true",
+                        help="Modo automático: no pregunta nada, nombra el lote con la fecha "
+                             "y captura cada naranja sola")
+    parser.add_argument("--manual", action="store_true",
+                        help="Fuerza el modo manual (tecla C) aunque se pida --automatico")
+    parser.add_argument("--lote", default=None,
+                        help="Nombre del lote; si no se da, en automático se usa la fecha")
+    parser.add_argument("--indices", default=None,
+                        help="Fijar los índices sin preguntar, separados por coma (ej. 1,2). "
+                             "Evita que se cuele la webcam integrada")
     parser.add_argument("--collect-training", action="store_true",
                         help="Iniciar en modo recolección de ejemplos para entrenamiento")
     parser.add_argument('--timed-cycle', action='store_true',
@@ -135,13 +208,12 @@ def main(argv: list[str] | None = None) -> int:
     args, extra_args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
     if args.timed_cycle and args.collect_training:
         parser.error('El ciclo no se combina con la recolección de ejemplos')
-    if args.timed_cycle and args.cameras < 3:
-        # Dos cámaras es una configuración válida: el contrato con E2 define
-        # tres vistas, pero impedir el arranque deja la estación inutilizable
-        # cuando el equipo no admite la tercera.
-        print(f'Estación configurada con {args.cameras} cámaras. El contrato con E2 '
-              f'define tres vistas: pide a esa estación --expected-photos '
-              f'{args.cameras} antes de entregar en producción.')
+    if args.timed_cycle:
+        # El montaje usa dos cámaras directas a los puertos USB nativos. Lo único
+        # que hay que coordinar es que E2 espere ese mismo número de fotos.
+        print(f'Estación configurada con {args.cameras} cámaras: se entrega una foto '
+              f'por cámara, {args.cameras} por naranja. '
+              f'E2 debe correr su listener con --expected-photos {args.cameras}.')
 
     try:
         cameras = discover_cameras()
@@ -151,14 +223,32 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {index}: {name}")
         else:
             print("Cámaras detectadas: ninguna")
+        if not args.indices and not args.choose_cameras:
+            cameras = drop_integrated(cameras, args.cameras)
         if args.preview and len(cameras) >= args.cameras:
             preview_cameras(cameras)
-        selected = select_cameras(cameras, count=args.cameras, choose=args.choose_cameras)
+        if args.indices:
+            selected = parse_indices(args.indices, count=args.cameras)
+            print('Índices fijados por --indices: '
+                  + ', '.join(str(index) for index in selected))
+        else:
+            selected = select_cameras(cameras, count=args.cameras,
+                                      choose=args.choose_cameras)
     except (RuntimeError, ValueError, EOFError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    lot = input("ID del lote (ej. Prueba_001) [Prueba_001]: ").strip() or "Prueba_001"
+    automatic = args.automatico and not args.manual and args.timed_cycle
+    if args.lote:
+        lot = args.lote
+    elif automatic:
+        # Un lote nuevo por cada arranque: los ids de naranja empiezan en N001 y
+        # no chocan con los de una sesión anterior ya enviada a E5.
+        from datetime import datetime
+        lot = datetime.now().strftime("Lote_%Y%m%d_%H%M%S")
+        print(f"Lote: {lot}")
+    else:
+        lot = input("ID del lote (ej. Prueba_001) [Prueba_001]: ").strip() or "Prueba_001"
     collect_training = args.collect_training
     auto_mode = "" if collect_training or args.timed_cycle else input("¿Captura automática al pasar la fruta? (S/N) [S]: ").strip()
     command = [
@@ -174,6 +264,8 @@ def main(argv: list[str] | None = None) -> int:
         command.append("--auto")
     if args.timed_cycle:
         command.append('--timed-cycle')
+    if automatic:
+        command.append('--auto-ciclo')
     if collect_training:
         command.append("--collect-training")
     command.extend(extra_args)
