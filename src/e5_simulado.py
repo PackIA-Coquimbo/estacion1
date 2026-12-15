@@ -7,7 +7,10 @@ repositorio de estacion5, revisado el 14 de diciembre):
   hay lote activo);
 - id_fruta es único en toda la base: el mismo id en otro lote da 409;
 - la foto solo se acepta si la fruta ya se registró en el lote activo (404);
-- una foto repetida (misma fruta y mismo sha256) se acepta como duplicado.
+- una foto repetida (misma fruta y mismo sha256) se acepta como duplicado;
+- E2 lista y descarga las fotos con GET /api/v1/imagenes-e1 y
+  /api/v1/imagenes-e1/{id_imagen}, y devuelve su calificación por
+  POST /api/v1/ingest/e2, igual que con E5 real.
 
 Además avisa en grande cualquier DUPLICADO, que es justo lo que no debe pasar,
 y muestra las fotos recibidas en http://127.0.0.1:8000/ (se actualiza solo).
@@ -26,7 +29,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import threading
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
+import uuid
 
 FIRMAS = {'image/jpeg': b'\xff\xd8\xff', 'image/png': b'\x89PNG', 'image/webp': b'RIFF'}
 
@@ -39,6 +43,8 @@ class EstadoE5:
         self.frutas = {}        # id_fruta -> {'lote', 'fotos': [(camara, archivo, sha)]}
         self.lecturas = set()   # hash del payload, como hace E5
         self.duplicados = 0
+        self.imagenes = []      # como ImagenE1 de E5: lo que E2 consulta
+        self.calificaciones = []
         if lote_activo:
             self.nuevo_lote()
 
@@ -101,11 +107,46 @@ class EstadoE5:
             destino.write_bytes(contenido)
             registro['fotos'].append((camara, destino, sha))
             total = len(registro['fotos'])
+            self.imagenes.append({'id_imagen': uuid.uuid4().hex, 'id_lote': self.lote,
+                                  'id_fruta': fruta, 'mime_type': tipo,
+                                  'size_bytes': len(contenido),
+                                  'recibida_en': datetime.now().astimezone().isoformat(),
+                                  'ruta': destino})
         print(f'[E5 simulado] foto {camara} de {fruta} ({len(contenido) // 1024} KB)'
               + (f'  -> {fruta} completa con {total} fotos' if total >= 2 else ''), flush=True)
         if total > 2:
             print(f'[E5 simulado] *** {fruta} ya tiene {total} fotos: se esperaban 2 ***', flush=True)
         return 201, {'id_fruta': fruta, 'id_lote': self.lote, 'duplicado': False}
+
+    def listar_imagenes(self, limite=50):
+        with self.lock:
+            recientes = list(reversed(self.imagenes))[:limite]
+            return {'total': len(self.imagenes), 'imagenes': [
+                {k: v for k, v in i.items() if k != 'ruta'}
+                | {'url': f"/api/v1/imagenes-e1/{i['id_imagen']}"} for i in recientes]}
+
+    def imagen(self, id_imagen):
+        with self.lock:
+            for i in self.imagenes:
+                if i['id_imagen'] == id_imagen:
+                    return i['mime_type'], i['ruta'].read_bytes()
+        return None
+
+    def calificar(self, payload):
+        fruta = payload.get('id_fruta')
+        with self.lock:
+            if self.lote is None:
+                return 409, {'detail': 'No hay un lote activo; inicia uno desde el panel de producción'}
+            registro = self.frutas.get(fruta)
+            if registro is not None and registro['lote'] != self.lote:
+                return 409, {'detail': 'El id_fruta ya está asociado a otro lote'}
+            self.calificaciones.append(payload)
+        datos = payload.get('datos', {})
+        print(f"[E5 simulado] E2 calificó {fruta}: {datos.get('calidad_visual')} "
+              f"(confianza {datos.get('confianza_visual')})"
+              + ('' if registro else '  *** E1 nunca registró esta fruta ***'), flush=True)
+        return 201, {'status': 'success', 'estacion': 'E2', 'id_lote': self.lote,
+                     'id_fruta': fruta, 'duplicado': False}
 
     def pagina(self):
         with self.lock:
@@ -144,6 +185,15 @@ def handler_para(estado):
             self.wfile.write(datos)
 
         def do_GET(self):
+            ruta = urlsplit(self.path)
+            if ruta.path == '/api/v1/imagenes-e1':
+                limite = int((parse_qs(ruta.query).get('limit') or ['50'])[0])
+                return self._responder(200, estado.listar_imagenes(limite))
+            if ruta.path.startswith('/api/v1/imagenes-e1/'):
+                encontrada = estado.imagen(ruta.path.rsplit('/', 1)[-1])
+                if encontrada:
+                    return self._responder(200, encontrada[1], encontrada[0])
+                return self._responder(404, {'detail': 'No existe la imagen solicitada'})
             if self.path in ('/', '/index.html'):
                 return self._responder(200, estado.pagina(), 'text/html; charset=utf-8')
             if self.path.startswith('/foto/'):
@@ -163,6 +213,12 @@ def handler_para(estado):
                 except ValueError:
                     return self._responder(422, {'detail': 'JSON inválido'})
                 return self._responder(*estado.registrar(payload))
+            if self.path == '/api/v1/ingest/e2':
+                try:
+                    payload = json.loads(cuerpo)
+                except ValueError:
+                    return self._responder(422, {'detail': 'JSON inválido'})
+                return self._responder(*estado.calificar(payload))
             if self.path == '/api/v1/ingest/e1/imagen':
                 mensaje = BytesParser(policy=email_policy).parsebytes(
                     b'Content-Type: ' + self.headers.get('Content-Type', '').encode() + b'\r\n\r\n' + cuerpo)

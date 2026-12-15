@@ -115,6 +115,19 @@ class EntregaE5Tests(unittest.TestCase):
         self.assertTrue(any('lote activo' in a for a in avisos))
         self.assertTrue(any('volvió a responder' in a for a in avisos))
 
+    def test_e2_puede_listar_y_descargar_lo_que_envio_e1(self):
+        """E2 saca las fotos de E5 con GET /api/v1/imagenes-e1 (código de estacion2)."""
+        import json
+        e5 = self.e5()
+        lote = self.captura()
+        drain(self.raiz / 'out', lote, e5.url, views='todas')
+        lista = json.load(urlopen(e5.url + '/api/v1/imagenes-e1?limit=20'))
+        self.assertEqual({i['id_fruta'] for i in lista['imagenes']}, {f'{lote}-N001'})
+        for clave in ('id_imagen', 'id_lote', 'id_fruta', 'mime_type', 'size_bytes', 'recibida_en', 'url'):
+            self.assertIn(clave, lista['imagenes'][0])
+        foto = urlopen(e5.url + lista['imagenes'][0]['url']).read()
+        self.assertTrue(foto.startswith(b'\xff\xd8\xff'))
+
     def test_aviso_de_arranque(self):
         e5 = self.e5()
         self.assertIn('E5 responde', e5_reachability(e5.url))
