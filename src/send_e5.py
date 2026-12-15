@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 import time
 from urllib.parse import urlsplit
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 from .channel_lock import ChannelLock
@@ -34,6 +34,22 @@ class E5Rejected(RuntimeError):
         super().__init__(f'E5 respondió {status}: {detail}')
 
 
+class E5Unreachable(ConnectionError):
+    """No se pudo hablar con E5: apagada, IP equivocada, sin cable o firewall."""
+
+    def __init__(self, url, reason):
+        parts = urlsplit(url)
+        self.address = f'{parts.hostname}:{parts.port or 80}'
+        reason = getattr(reason, 'strerror', None) or str(reason)
+        super().__init__(f'no se conecta a {self.address} ({reason})')
+
+
+# E5 está en la red local: se le habla directo. Python toma el proxy que tenga
+# configurado Windows incluso para direcciones locales, y por ahí la conexión
+# a E5 (o al E5 simulado en 127.0.0.1) puede no llegar nunca.
+_DIRECT = build_opener(ProxyHandler({}))
+
+
 def _open(request, timeout):
     """urlopen, pero un 4xx/5xx de E5 se reporta con el motivo que da E5.
 
@@ -42,7 +58,7 @@ def _open(request, timeout):
     "HTTP Error 409" y no habría cómo saber qué hacer.
     """
     try:
-        with urlopen(request, timeout=timeout) as response:
+        with _DIRECT.open(request, timeout=timeout) as response:
             return response.status, json.load(response)
     except HTTPError as error:
         detail = ''
@@ -55,6 +71,10 @@ def _open(request, timeout):
             detail = '; '.join(str(item.get('msg', item)) if isinstance(item, dict) else str(item)
                                for item in detail)
         raise E5Rejected(error.code, detail or error.reason) from None
+    except URLError as error:
+        # Sin respuesta: se dice a qué dirección se intentó y por qué falló,
+        # en vez de "<urlopen error ...>".
+        raise E5Unreachable(request.full_url, error.reason) from None
 
 
 def e5_fruit_id(lot, fruit):

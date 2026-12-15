@@ -137,7 +137,7 @@ class E5Sender:
 
     def status(self):
         if self.errors:
-            return f'E5: {self.sent} enviadas | reintentando: {self.errors[-1][:44]}'
+            return f'E5: {self.sent} enviadas | reintentando: {self.errors[-1][:52]}'
         return f'E5: {self.sent} enviadas'
 
     def close(self):
