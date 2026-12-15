@@ -96,6 +96,14 @@ def post_json(base_url, payload, timeout):
     return _open(request, timeout)
 
 
+def post_error(base_url, error, timeout=3.):
+    """Un error de la estación a E5 (POST /api/v1/ingest/e1/error, guía de E5)."""
+    data = json.dumps(error, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    request = Request(_url(base_url, '/api/v1/ingest/e1/error'), data=data,
+                      headers={'Content-Type': 'application/json'}, method='POST')
+    return _open(request, timeout)
+
+
 def post_image(base_url, lot, fruit, filename, content, timeout, camera=None):
     """E2 necesita saber de qué cámara viene cada vista, no solo el nombre."""
     boundary = 'packia-' + uuid4().hex

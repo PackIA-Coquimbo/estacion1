@@ -6,6 +6,7 @@ envíos: el lote que responde es el suyo, y un id_fruta repetido de otra sesión
 se rechaza con 409.
 """
 
+import json
 import socket
 import tempfile
 import threading
@@ -175,3 +176,91 @@ class E5SimuladoTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ErroresE5Tests(unittest.TestCase):
+    """Errores de E1 a E5 (POST /api/v1/ingest/e1/error, guía de E5 del 15-dic)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.raiz = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+
+    def reporter(self, url, **kwargs):
+        from src.e5_errores import ErrorReporter
+        r = ErrorReporter(self.raiz / 'out', url, timeout=1., log=lambda *_: None, **kwargs)
+        return r
+
+    def test_el_error_llega_con_el_contrato_de_e5(self):
+        e5 = E5Local(self.raiz / 'e5'); self.addCleanup(e5.cerrar)
+        r = self.reporter(e5.url)
+        self.assertTrue(r.report('captura_incompleta', 'Captura incompleta de N001 (camara_1: fruta ausente)',
+                                 'alerta', id_fruta='L-N001', detalle={'id_captura': 'c1'}))
+        r.flush()
+        self.assertEqual(r.pendientes_count(), 0)
+        (error,) = e5.estado.errores
+        self.assertEqual(error['tipo'], 'captura_incompleta')
+        self.assertEqual(error['id_fruta'], 'L-N001')
+        self.assertIn('+00:00', error['timestamp'])  # con zona horaria, como exige E5
+
+    def test_el_mismo_error_no_se_repite_en_cada_ciclo(self):
+        r = self.reporter('http://127.0.0.1:1')
+        self.assertTrue(r.report('camara_no_disponible', 'La cámara camara_1 dejó de entregar imagen', 'falla', clave='camara_1'))
+        for _ in range(50):
+            self.assertFalse(r.report('camara_no_disponible', 'La cámara camara_1 dejó de entregar imagen', 'falla', clave='camara_1'))
+        # Si cambia el motivo, sí se informa.
+        self.assertTrue(r.report('camara_no_disponible', 'La cámara camara_1 entrega imagen negra', 'falla', clave='camara_1'))
+        self.assertEqual(r.pendientes_count(), 2)
+
+    def test_con_e5_caida_queda_en_cola_y_sale_al_volver(self):
+        libre = socket.socket(); libre.bind(('127.0.0.1', 0)); puerto = libre.getsockname()[1]; libre.close()
+        r = self.reporter(f'http://127.0.0.1:{puerto}')
+        r.report('captura_error', 'El ciclo de captura de N004 terminó con error', 'falla')
+        r.flush()
+        self.assertEqual(r.pendientes_count(), 1)
+        # E5 vuelve (en otro puerto: se apunta el mismo reportero allá) y se envía una sola vez.
+        e5 = E5Local(self.raiz / 'e5'); self.addCleanup(e5.cerrar)
+        r.base_url = e5.url
+        r.flush(); r.flush()
+        self.assertEqual(r.pendientes_count(), 0)
+        self.assertEqual(len(e5.estado.errores), 1)
+
+    def test_reenviar_el_mismo_archivo_es_duplicado_no_otro_error(self):
+        e5 = E5Local(self.raiz / 'e5'); self.addCleanup(e5.cerrar)
+        from src.e5_errores import crear_error
+        from src.send_e5 import post_error
+        error = crear_error('otro', 'prueba')
+        self.assertFalse(post_error(e5.url, error)[1]['duplicado'])
+        self.assertTrue(post_error(e5.url, error)[1]['duplicado'])
+
+    def test_un_error_mal_formado_no_se_reintenta_para_siempre(self):
+        e5 = E5Local(self.raiz / 'e5'); self.addCleanup(e5.cerrar)
+        r = self.reporter(e5.url)
+        r.report('otro', 'x')
+        ruta = next(r.pendientes.glob('*.json'))
+        malo = json.loads(ruta.read_text(encoding='utf-8')); malo['campo_raro'] = 1
+        ruta.write_text(json.dumps(malo), encoding='utf-8')
+        r.flush()
+        self.assertEqual(r.pendientes_count(), 0)
+        self.assertEqual(len(list(r.rechazados.glob('*.json'))), 1)
+
+    def test_detalle_grande_se_resume_bajo_4_kib(self):
+        from src.e5_errores import crear_error
+        error = crear_error('otro', 'x', detalle={'motivos': {f'k{i}': 'y' * 200 for i in range(60)}, 'id_captura': 'c'})
+        self.assertLessEqual(len(json.dumps(error['detalle'], ensure_ascii=False).encode()), 4096)
+
+    def test_tipos_y_mensajes_fuera_de_contrato_no_se_envian(self):
+        from src.e5_errores import crear_error
+        with self.assertRaises(ValueError):
+            crear_error('camara_rota', 'x')
+        self.assertEqual(len(crear_error('otro', 'a' * 500)['mensaje']), 300)
+
+    def test_el_lanzador_informa_si_no_hay_camaras(self):
+        e5 = E5Local(self.raiz / 'e5'); self.addCleanup(e5.cerrar)
+        from src.windows_camera_launcher import informar_camaras_a_e5
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            informar_camaras_a_e5(['--enviar-e5', e5.url, '--output', str(self.raiz / 'out')],
+                                  'Se detectaron 1 cámaras; se necesitan al menos 2.')
+        (error,) = e5.estado.errores
+        self.assertEqual((error['tipo'], error['severidad']), ('camara_no_disponible', 'falla'))

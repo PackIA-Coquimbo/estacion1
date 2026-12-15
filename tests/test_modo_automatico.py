@@ -24,7 +24,7 @@ import numpy as np
 import pytest
 
 from src.async_capture import Frame
-from src.auto_station import (BUSCANDO, CAPTURANDO, ESPERANDO_SALIDA, AutoController,
+from src.auto_station import (BUSCANDO, CAPTURANDO, ESPERANDO_SALIDA, VERIFICANDO, AutoController,
                               Observation, PresenceWatcher, roi_sample,
                               spots_from_cycle)
 from src.capture_cycle import CycleSettings
@@ -177,13 +177,83 @@ class TestControlador:
                 break
         assert primera is not None
 
-    def test_incompleta_reintenta_la_misma_naranja_y_luego_descarta(self):
+    def disparar(self):
         c, r = ctrl(max_attempts=3)
-        ver(c, r, EN_SU_LUGAR); quieto(c, r); c.decide()
-        assert c.cycle_finished(False) == 'reintentar'
-        assert c.cycle_finished(False) == 'reintentar'
-        assert c.cycle_finished(False) == 'descartar'
+        ver(c, r, EN_SU_LUGAR); quieto(c, r)
+        assert c.decide() == 'iniciar'
+        return c, r
+
+    def test_incompleta_con_la_naranja_aun_ahi_reintenta(self):
+        c, r = self.disparar()
+        assert c.cycle_finished(False, spots={'camara_0': (.5, .5)}) == 'verificar'
+        assert c.state == VERIFICANDO
+        ver(c, r, EN_SU_LUGAR); quieto(c, r, .2)
+        assert c.decide() == 'reintentar'
+        assert c.state == CAPTURANDO
+
+    def test_incompleta_y_la_cinta_se_la_lleva_no_reintenta_en_vacio(self):
+        """El fallo de la cinta real (15-dic): 26 de 196 naranjas se descartaron
+        tras 3 intentos, y 51 de esos ciclos fotografiaron la cinta vacía."""
+        c, r = self.disparar()
+        assert c.cycle_finished(False, spots={'camara_0': (.5, .5)}) == 'verificar'
+        ver(c, r, {'camara_0': [(.75, .5, .6)], 'camara_1': []})  # va saliendo
+        assert c.decide() == 'descartar'
+        # Ya se comprobó que se fue: a buscar la siguiente, sin esperar su salida.
+        assert c.state == BUSCANDO
+
+    def test_tras_descartar_porque_se_fue_la_siguiente_en_el_mismo_lugar_se_captura(self):
+        """Si se esperaba a que 'saliera' de un lugar ya vacío, la siguiente
+        naranja que llegaba a ese punto se tomaba por la anterior."""
+        c, r = self.disparar()
+        c.cycle_finished(False, spots={'camara_0': (.5, .5)})
+        ver(c, r, VACIO, avance=.6); quieto(c, r, .2)
+        assert c.decide() == 'descartar'
+        ver(c, r, EN_SU_LUGAR); quieto(c, r)
+        assert c.decide() == 'iniciar'
+
+    def test_si_sigue_ahi_tras_tres_intentos_espera_que_salga(self):
+        c, r = self.disparar()
+        for _ in range(2):
+            c.cycle_finished(False, spots={'camara_0': (.5, .5)})
+            ver(c, r, EN_SU_LUGAR); quieto(c, r, .2); c.decide()
+        assert c.cycle_finished(False, spots={'camara_0': (.5, .5)}) == 'descartar'
+        assert c.attempts == 3
         assert c.state == ESPERANDO_SALIDA
+        for _ in range(10):
+            ver(c, r, EN_SU_LUGAR); quieto(c, r, .2)
+            assert c.decide() is None  # misma naranja: no se vuelve a capturar
+
+    def test_si_la_zona_queda_vacia_se_descarta_tras_el_plazo(self):
+        c, r = self.disparar()
+        c.cycle_finished(False, spots={'camara_0': (.5, .5), 'camara_1': (.5, .5)})
+        ver(c, r, VACIO, avance=.6); quieto(c, r, .2)
+        assert c.decide() == 'descartar'
+
+    def test_nunca_mas_de_tres_intentos(self):
+        c, r = self.disparar()
+        for _ in range(2):
+            assert c.cycle_finished(False, spots={'camara_0': (.5, .5)}) == 'verificar'
+            ver(c, r, EN_SU_LUGAR); quieto(c, r, .2)
+            assert c.decide() == 'reintentar'
+        assert c.cycle_finished(False, spots={'camara_0': (.5, .5)}) == 'descartar'
+
+    def test_sin_naranja_en_ninguna_camara_no_cuenta_como_fruta(self):
+        c, r = self.disparar()
+        assert c.cycle_finished(False, saw_fruit=False) == 'sin_naranja'
+        assert c.attempts == 0
+
+    def test_disparos_en_falso_seguidos_hacen_una_pausa(self):
+        c, r = ctrl(phantom_cooldown=3.)
+        for _ in range(2):
+            c._arm(r()); ver(c, r, EN_SU_LUGAR); quieto(c, r)
+            assert c.decide() == 'iniciar'
+            assert c.cycle_finished(False, saw_fruit=False) == 'sin_naranja'
+            ver(c, r, VACIO); ver(c, r, VACIO); c.decide()
+        assert c.state == BUSCANDO
+        ver(c, r, EN_SU_LUGAR); quieto(c, r)
+        assert c.decide() is None          # en pausa
+        r.t += 3.5; ver(c, r, EN_SU_LUGAR); quieto(c, r)
+        assert c.decide() == 'iniciar'     # pasada la pausa, vuelve
 
     def test_el_lugar_de_la_foto_elegida_manda(self):
         """Si al disparar venía llegando, el lugar del disparo está corrido."""

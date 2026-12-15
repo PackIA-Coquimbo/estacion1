@@ -183,6 +183,31 @@ def select_cameras(cameras: list[tuple[int, str]], count: int = 3, choose: bool 
     return tuple(selected)
 
 
+def informar_camaras_a_e5(extra_args: list[str], mensaje: str) -> None:
+    """Si la estación no puede ni arrancar por las cámaras, que el operador lo vea en E5.
+
+    Se encola en la misma carpeta que usa la estación: si E5 no responde ahora,
+    el error se envía en el próximo arranque que sí funcione.
+    """
+    if "--enviar-e5" not in extra_args:
+        return
+    try:
+        url = extra_args[extra_args.index("--enviar-e5") + 1]
+        salida = (extra_args[extra_args.index("--output") + 1]
+                  if "--output" in extra_args else "salidas_estacion2")
+        from .e5_errores import ErrorReporter
+        reporter = ErrorReporter(salida, url, timeout=2., log=lambda texto: None)
+        reporter.report("camara_no_disponible", f"La estación 1 no pudo arrancar: {mensaje}",
+                        "falla", detalle={"etapa": "arranque"})
+        reporter.close(wait=3.)
+        if reporter.enviados:
+            print("Se informó el problema de cámaras a E5.")
+        else:
+            print("No se pudo informar a E5 ahora; queda guardado para el próximo arranque.")
+    except Exception as exc:  # informar nunca debe tapar el error real
+        print(f"(No se pudo preparar el aviso a E5: {exc})", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Lanzador multicámara de estación 1 en Windows")
     parser.add_argument("--cameras", type=int, choices=(1, 2, 3), default=2,
@@ -236,6 +261,8 @@ def main(argv: list[str] | None = None) -> int:
                                       choose=args.choose_cameras)
     except (RuntimeError, ValueError, EOFError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
+        if isinstance(exc, RuntimeError):
+            informar_camaras_a_e5(extra_args, str(exc))
         return 1
 
     automatic = args.automatico and not args.manual and args.timed_cycle

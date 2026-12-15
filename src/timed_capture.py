@@ -15,6 +15,7 @@ from .cycle_output import prepare_capture, snapshot, load_ready
 from .cycle_output import dump
 from .cycle_trigger import TriggerInbox
 from .paired_capture import next_fruit_id, rotate_image
+from .send_e5 import e5_fruit_id
 
 
 class BackgroundWriter:
@@ -86,6 +87,7 @@ class E5Sender:
         # Sin esto, lo de la última naranja no se enviaba nunca.
         self.retry_every = retry_every
         self.log = log
+        self.on_rejected = None
         self.pending_lot = None
         self.jobs = Queue()
         self.sent = 0
@@ -119,6 +121,14 @@ class E5Sender:
             except Exception as exc:
                 # Una E5 caída no puede tumbar la estación: se anota y se reintenta.
                 message = str(exc) or type(exc).__name__
+                status = getattr(exc, 'status', None)
+                sin_lote = status == 409 and 'lote activo' in str(getattr(exc, 'detail', ''))
+                if status is not None and not sin_lote and self.on_rejected is not None:
+                    # E5 contestó y rechazó: eso sí lo tiene que ver el operador.
+                    try:
+                        self.on_rejected(lot, exc)
+                    except Exception:
+                        pass
                 if self.pending_lot is None:
                     self.log(f'E5 no recibió el envío: {message}. Las fotos quedan '
                              f'guardadas y se reintenta cada {self.retry_every:.0f} s.')
@@ -310,6 +320,50 @@ class CycleRunner:
             self.e5.close()
 
 
+# Motivos que solo dicen "no había fruta a la vista", no que la fruta saliera mal.
+SIN_FRUTA = frozenset({'fruta_ausente', 'fotograma_antiguo', 'inferencia_fuera_de_plazo',
+                       'cola_inferencia_llena'})
+
+
+def fruit_was_seen(cycle, cameras):
+    """¿Alguna cámara vio la naranja en el ciclo, aunque fuera con la foto mala?"""
+    return any(cycle.candidates[c] or set(cycle.reasons[c]) - SIN_FRUTA for c in cameras)
+
+
+def detalle_ciclo(cycle):
+    return {'id_captura': cycle.capture_id,
+            'camaras_faltantes': [c for c in cycle.cameras if c not in (cycle.selected or {})],
+            'motivos': {c: dict(r) for c, r in cycle.reasons.items() if r}}
+
+
+def mensaje_incompleta(fruit, cycle):
+    partes = []
+    for camera in cycle.cameras:
+        if camera in (cycle.selected or {}):
+            continue
+        motivos = cycle.reasons[camera]
+        principal = motivos.most_common(1)[0][0].replace('_', ' ') if motivos else 'sin foto válida'
+        partes.append(f'{camera}: {principal}')
+    return f'Captura incompleta de {fruit} ({"; ".join(partes) or "sin detalle"})'
+
+
+def informar(runner, tipo, mensaje, severidad, id_fruta=None, detalle=None, clave=None):
+    reporter = getattr(runner, 'errores', None)
+    if reporter is not None:
+        reporter.report(tipo, mensaje, severidad, id_fruta=id_fruta, detalle=detalle, clave=clave)
+
+
+def descartar(runner, fruit, fruta_e5, cycle, auto, se_fue=False):
+    intentos = auto.attempts
+    causa = ('la naranja se fue antes de completar' if se_fue
+             else f'{intentos} intentos sin captura completa')
+    print(f'{fruit}: {causa}; no se envía. Se espera la siguiente naranja.')
+    detalle = {**detalle_ciclo(cycle), 'intentos': intentos, 'se_fue': se_fue}
+    informar(runner, 'captura_incompleta',
+             f'{mensaje_incompleta(fruit, cycle)}; {causa}', 'alerta',
+             id_fruta=fruta_e5, detalle=detalle)
+
+
 def e5_reachability(base_url, timeout=2.):
     """Al arrancar, decir si E5 contesta. Una línea, sin detener la estación."""
     import socket
@@ -427,6 +481,16 @@ def run(args, configs, references):
     if runner.e5 is not None:
         print(f'Entrega a E5 activada: {args.enviar_e5}', flush=True)
         print(e5_reachability(args.enviar_e5), flush=True)
+        from .e5_errores import ErrorReporter
+        runner.errores = ErrorReporter(args.output, args.enviar_e5,
+                                       timeout=getattr(args, 'e5_timeout', 3.)).start()
+        runner.e5.on_rejected = lambda lot, exc: runner.errores.report(
+            'entrega_fallida', f'E5 rechazó el envío de E1: {exc.detail}', 'alerta',
+            detalle={'estado_http': exc.status, 'lote_estacion': lot}, clave=str(exc.status))
+        pendientes = runner.errores.pendientes_count()
+        if pendientes:
+            print(f'Hay {pendientes} errores de sesiones anteriores por informar a E5; '
+                  'se envían en segundo plano.', flush=True)
     if args.image:
         runner.request_limit = args.max_cycles
     try:
@@ -435,6 +499,8 @@ def run(args, configs, references):
         return live(args, runner)
     finally:
         runner.close()
+        if getattr(runner, 'errores', None) is not None:
+            runner.errores.close()
 
 
 def replay(args, runner):
@@ -488,9 +554,12 @@ def live(args, runner):
                 time.sleep(.05)
             else:
                 detail = not_ready_reason(frame, time.monotonic(), minimum)
-                raise RuntimeError(
-                    f'La cámara {index} ({camera}) no arrancó: {detail}.'
-                    + (f' Error del driver: {error}' if error else ''))
+                mensaje = (f'La cámara {index} ({camera}) no arrancó: {detail}.'
+                           + (f' Error del driver: {error}' if error else ''))
+                informar(runner, 'camara_no_disponible', mensaje, 'falla',
+                         detalle={'camara': camera, 'indice': index, 'error': str(error or detail),
+                                  'resolucion': [args.capture_width, args.capture_height]})
+                raise RuntimeError(mensaje)
         session = args.evidence/'sesiones'/(args.lot+'.json')
         fruit = args.fruit
         if session.exists() and not args.fruit_explicit and runner.requests is None:
@@ -500,8 +569,8 @@ def live(args, runner):
         auto = watcher = None
         pending_retry = False
         if getattr(args, 'auto_ciclo', False) and runner.requests is None:
-            from .auto_station import (AutoController, PresenceWatcher, roi_sample,
-                                       spots_from_cycle)
+            from .auto_station import (VERIFICANDO, AutoController, PresenceWatcher,
+                                       roi_sample, spots_from_cycle)
 
             default_limit = getattr(args.position_detector, 'confidence', .25)
             fire_confidence = {camera: runner.configs[camera].yolo_confidence or default_limit
@@ -537,6 +606,11 @@ def live(args, runner):
                 if frame is not None:
                     frames[camera] = frame
                 errors[camera] = error
+            for camera, error in errors.items():
+                if error:
+                    informar(runner, 'camara_no_disponible',
+                             f'La cámara {camera} dejó de entregar imagen: {error}', 'falla',
+                             detalle={'camara': camera, 'error': str(error)}, clave=camera)
             runner.allow_requests = (
                 cameras_ready(frames, runner.clock(), runner.cameras,
                               getattr(args, 'brillo_arranque', STARTUP_BRIGHTNESS))
@@ -560,17 +634,28 @@ def live(args, runner):
                 else:
                     print(f'{fruit}: {state} | {cycle.result or cycle.reasons}')
                 announced = identity
+                fruta_e5 = e5_fruit_id(args.lot, fruit)
+                if state == 'ERROR':
+                    informar(runner, 'captura_error',
+                             f'El ciclo de captura de {fruit} terminó con error: '
+                             f'{detalle_ciclo(cycle)["motivos"] or "sin detalle"}', 'falla',
+                             id_fruta=fruta_e5, detalle=detalle_ciclo(cycle))
+                elif state == 'INCOMPLETE' and auto is None:
+                    informar(runner, 'captura_incompleta', mensaje_incompleta(fruit, cycle),
+                             'alerta', id_fruta=fruta_e5, detalle=detalle_ciclo(cycle))
                 if auto is not None:
                     decision = auto.cycle_finished(state == 'READY',
-                                                   spots=spots_from_cycle(cycle))
-                    if decision == 'reintentar':
-                        print(f'{fruit}: incompleta, reintento {auto.attempts + 1} '
-                              f'de {auto.max_attempts} con la misma naranja')
-                        pending_retry = True
+                                                   spots=spots_from_cycle(cycle),
+                                                   saw_fruit=fruit_was_seen(cycle, runner.cameras))
+                    if decision == 'verificar':
+                        watcher.resume()  # mirar si la naranja sigue ahí antes de reintentar
+                    elif decision == 'sin_naranja':
+                        print(f'{fruit}: ninguna cámara vio naranja en el ciclo; se ignora '
+                              'y se sigue esperando (no gasta número de fruta).')
+                        watcher.resume()
                     else:
                         if decision == 'descartar':
-                            print(f'{fruit}: sin captura completa tras {auto.max_attempts} '
-                                  'intentos; no se envía. Se espera la siguiente naranja.')
+                            descartar(runner, fruit, fruta_e5, cycle, auto)
                         # Cada naranja física lleva su propio id, aunque se haya
                         # descartado: así el número sigue a la fruta real.
                         fruit = next_fruit_id(fruit)
@@ -593,6 +678,18 @@ def live(args, runner):
                         pending_retry = False
                     except RuntimeError:
                         pass  # el guardado anterior aún no termina; se intenta de nuevo
+                elif idle and not pending_retry and auto.state == VERIFICANDO:
+                    decision = auto.decide()
+                    if decision == 'reintentar':
+                        print(f'{fruit}: incompleta pero sigue en su lugar; reintento '
+                              f'{auto.attempts + 1} de {auto.max_attempts}')
+                        watcher.pause()
+                        pending_retry = True
+                    elif decision == 'descartar':
+                        descartar(runner, fruit, e5_fruit_id(args.lot, fruit), cycle, auto,
+                                  se_fue=True)
+                        fruit = next_fruit_id(fruit)
+                        dump(session, {'fruit_id': fruit})
                 elif idle and not pending_retry and auto.decide() == 'iniciar':
                     if runner.allow_requests:
                         watcher.pause()

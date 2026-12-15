@@ -10,7 +10,9 @@ repositorio de estacion5, revisado el 14 de diciembre):
 - una foto repetida (misma fruta y mismo sha256) se acepta como duplicado;
 - E2 lista y descarga las fotos con GET /api/v1/imagenes-e1 y
   /api/v1/imagenes-e1/{id_imagen}, y devuelve su calificación por
-  POST /api/v1/ingest/e2, igual que con E5 real.
+  POST /api/v1/ingest/e2, igual que con E5 real;
+- los errores de E1 llegan por POST /api/v1/ingest/e1/error (con las mismas
+  validaciones que E5) y se consultan en GET /api/v1/errores.
 
 Además avisa en grande cualquier DUPLICADO, que es justo lo que no debe pasar,
 y muestra las fotos recibidas en http://127.0.0.1:8000/ (se actualiza solo).
@@ -45,6 +47,8 @@ class EstadoE5:
         self.duplicados = 0
         self.imagenes = []      # como ImagenE1 de E5: lo que E2 consulta
         self.calificaciones = []
+        self.errores = []
+        self.hashes_error = set()
         if lote_activo:
             self.nuevo_lote()
 
@@ -148,6 +152,39 @@ class EstadoE5:
         return 201, {'status': 'success', 'estacion': 'E2', 'id_lote': self.lote,
                      'id_fruta': fruta, 'duplicado': False}
 
+    def error_e1(self, error):
+        permitidos = {'id_lote', 'id_fruta', 'estacion', 'timestamp', 'tipo', 'severidad',
+                      'mensaje', 'detalle'}
+        if set(error) - permitidos:
+            return 422, {'detail': f'campos no permitidos: {sorted(set(error) - permitidos)}'}
+        if error.get('estacion') != 'E1':
+            return 422, {'detail': 'estacion debe ser "E1"'}
+        if error.get('tipo') not in ('camara_no_disponible', 'captura_incompleta', 'captura_error',
+                                     'entrega_fallida', 'otro'):
+            return 422, {'detail': 'tipo no admitido'}
+        if error.get('severidad', 'alerta') not in ('info', 'alerta', 'falla'):
+            return 422, {'detail': 'severidad no admitida'}
+        mensaje = error.get('mensaje') or ''
+        if not 1 <= len(mensaje) <= 300:
+            return 422, {'detail': 'mensaje debe tener de 1 a 300 caracteres'}
+        try:
+            fecha = datetime.fromisoformat(str(error.get('timestamp')).replace('Z', '+00:00'))
+        except ValueError:
+            return 422, {'detail': 'timestamp inválido'}
+        if fecha.tzinfo is None:
+            return 422, {'detail': 'timestamp debe incluir zona horaria'}
+        if len(json.dumps(error.get('detalle'), ensure_ascii=False).encode()) > 4096:
+            return 422, {'detail': 'detalle no puede superar 4096 bytes en JSON'}
+        clave = hashlib.sha256(json.dumps(error, sort_keys=True).encode()).hexdigest()
+        with self.lock:
+            if clave in self.hashes_error:
+                return 201, {'duplicado': True, 'alerta': self.lote is not None}
+            self.hashes_error.add(clave)
+            self.errores.append(error)
+        print(f"[E5 simulado] ERROR de E1 ({error.get('severidad', 'alerta')}) "
+              f"{error['tipo']}: {mensaje}", flush=True)
+        return 201, {'duplicado': False, 'alerta': self.lote is not None}
+
     def pagina(self):
         with self.lock:
             filas = []
@@ -161,6 +198,8 @@ class EstadoE5:
                              f'<div>{fotos}</div></section>')
             alerta = (f'<p class="alerta">{self.duplicados} fotos duplicadas recibidas</p>'
                       if self.duplicados else '')
+            alerta += ''.join(f'<p class="error">E1 · {escape(e["tipo"])}: {escape(e["mensaje"])}</p>'
+                              for e in reversed(self.errores[-8:]))
             lote = escape(self.lote or 'ninguno (las estaciones reciben 409)')
         return f'''<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="3">
 <title>E5 simulado</title><style>
@@ -168,6 +207,7 @@ body{{font-family:Arial,sans-serif;margin:24px;color:#073565}} small{{color:#526
 section{{border:2px solid #B9D8E9;border-radius:8px;padding:8px 14px;margin:10px 0}}
 section.mal{{border-color:#e07000}} figure{{display:inline-block;margin:4px 10px 4px 0}}
 img{{height:180px;border-radius:4px}} .alerta{{background:#c62828;color:#fff;padding:8px 12px;border-radius:6px}}
+.error{{background:#fff3e0;border-left:4px solid #e07000;padding:6px 10px;margin:4px 0}}
 </style><h1>E5 simulado <small>lote activo: {lote}</small></h1>{alerta}
 <p>{len(self.frutas)} naranjas recibidas</p>{''.join(filas) or '<p>Esperando envíos de E1…</p>'}'''
 
@@ -189,6 +229,9 @@ def handler_para(estado):
             if ruta.path == '/api/v1/imagenes-e1':
                 limite = int((parse_qs(ruta.query).get('limit') or ['50'])[0])
                 return self._responder(200, estado.listar_imagenes(limite))
+            if ruta.path == '/api/v1/errores':
+                with estado.lock:
+                    return self._responder(200, {'errores': list(reversed(estado.errores))})
             if ruta.path.startswith('/api/v1/imagenes-e1/'):
                 encontrada = estado.imagen(ruta.path.rsplit('/', 1)[-1])
                 if encontrada:
@@ -213,6 +256,12 @@ def handler_para(estado):
                 except ValueError:
                     return self._responder(422, {'detail': 'JSON inválido'})
                 return self._responder(*estado.registrar(payload))
+            if self.path == '/api/v1/ingest/e1/error':
+                try:
+                    payload = json.loads(cuerpo)
+                except ValueError:
+                    return self._responder(422, {'detail': 'JSON inválido'})
+                return self._responder(*estado.error_e1(payload))
             if self.path == '/api/v1/ingest/e2':
                 try:
                     payload = json.loads(cuerpo)

@@ -29,11 +29,13 @@ import time
 BUSCANDO = 'BUSCANDO'
 CAPTURANDO = 'CAPTURANDO'
 ESPERANDO_SALIDA = 'ESPERANDO_SALIDA'
+VERIFICANDO = 'VERIFICANDO'
 
 ESTADOS_PANEL = {
     BUSCANDO: 'AUTO: buscando naranja',
     CAPTURANDO: 'AUTO: capturando',
     ESPERANDO_SALIDA: 'AUTO: esperando que avance',
+    VERIFICANDO: 'AUTO: revisando si sigue ahi',
 }
 
 
@@ -109,7 +111,8 @@ class AutoController:
 
     def __init__(self, cameras, fire_confidence, *, spot_radius=.12, gone_checks=2,
                  stillness=.4, presence_timeout=2., max_attempts=3, sensitivity=1.,
-                 min_motion_frames=6, clock=time.monotonic):
+                 min_motion_frames=6, verify_timeout=1., phantom_cooldown=3.,
+                 clock=time.monotonic):
         if not cameras:
             raise ValueError('El modo automático necesita al menos una cámara')
         if (spot_radius <= 0 or gone_checks < 1 or stillness < 0 or presence_timeout <= 0
@@ -121,6 +124,10 @@ class AutoController:
         self.stillness, self.presence_timeout = stillness, presence_timeout
         self.max_attempts, self.sensitivity = max_attempts, sensitivity
         self.min_motion_frames = min_motion_frames
+        self.verify_timeout, self.phantom_cooldown = verify_timeout, phantom_cooldown
+        self.verify_since = None
+        self.cooldown_until = None
+        self.empty_cycles = 0
         self.clock = clock
         self.state = BUSCANDO
         self.armed_at = clock()
@@ -187,13 +194,17 @@ class AutoController:
 
     # --- decisiones -------------------------------------------------------
     def decide(self, now=None):
-        """En BUSCANDO devuelve 'iniciar' cuando corresponde; si no, None."""
+        """Qué hacer ahora: 'iniciar', 'reintentar', 'descartar' o None."""
         now = self.clock() if now is None else now
         if self.state == ESPERANDO_SALIDA:
             if self._left_the_spot():
                 self._arm(now)
             return None
+        if self.state == VERIFICANDO:
+            return self._verify(now)
         if self.state != BUSCANDO:
+            return None
+        if self.cooldown_until is not None and now < self.cooldown_until:
             return None
         if not self._orange_present():
             self.present_since = None
@@ -216,22 +227,74 @@ class AutoController:
         self.state = BUSCANDO
         self.present_since = None
 
-    def cycle_finished(self, complete, now=None, spots=None):
-        """Tras cada ciclo: 'reintentar', 'siguiente' o 'descartar'.
+    def cycle_finished(self, complete, now=None, spots=None, saw_fruit=True):
+        """Tras cada ciclo: 'siguiente', 'verificar', 'descartar' o 'sin_naranja'.
 
         `spots` es dónde quedó la naranja al terminar el ciclo (ver
         spots_from_cycle); manda sobre lo visto al disparar.
+
+        Antes, un ciclo incompleto se reintentaba de inmediato. En la cinta real
+        eso falló 26 veces de 196 naranjas: el primer intento salía incompleto
+        porque la cinta ya se la estaba llevando, y los dos reintentos
+        fotografiaban la cinta vacía. Ahora se reintenta solo si la naranja
+        sigue en su lugar ('verificar').
         """
         now = self.clock() if now is None else now
         if spots:
             self.spots.update(spots)
         if complete:
+            self.empty_cycles = 0
             self._wait_for_exit(now)
             return 'siguiente'
+        if not saw_fruit:
+            # Ninguna cámara vio naranja en todo el ciclo: no había fruta (o ya
+            # se fue). No se gasta un número de fruta ni se cuenta como fallo.
+            self.empty_cycles += 1
+            if self.empty_cycles >= 2:
+                # Algo hace disparar sin que haya naranja: no insistir en seguida.
+                self.cooldown_until = now + self.phantom_cooldown
+            self._wait_for_exit(now)
+            return 'sin_naranja'
+        self.empty_cycles = 0
         self.attempts += 1
-        if self.attempts < self.max_attempts:
-            return 'reintentar'
-        self._wait_for_exit(now)
+        if self.attempts >= self.max_attempts:
+            return self._give_up(now, still_there=True)
+        self.state = VERIFICANDO
+        self.verify_since = now
+        self.latest = {}
+        return 'verificar'
+
+    def _verify(self, now):
+        """¿Sigue la naranja donde estaba? Solo entonces vale la pena reintentar."""
+        vistas = {c: o for c, o in self.latest.items()
+                  if c in self.spots and o.at >= self.verify_since}
+        donde = {c: self._where(o) for c, o in vistas.items()}
+        if any(d == 'desplazada' for d in donde.values()):
+            return self._give_up(now, still_there=False)  # la cinta se la está llevando
+        if 'aqui' in donde.values() and self.still_since is not None:
+            vistas_todas = len(vistas) == len(self.spots)
+            if vistas_todas or now - self.verify_since >= self.verify_timeout:
+                self.state = CAPTURANDO
+                return 'reintentar'
+        if now - self.verify_since >= 2 * self.verify_timeout:
+            # Nunca quedó clara: no quemar más ciclos. Por si sigue ahí, se espera
+            # a que salga antes de buscar otra (así no se fotografía dos veces).
+            return self._give_up(now, still_there=True)
+        if now - self.verify_since >= self.verify_timeout and 'aqui' not in donde.values():
+            return self._give_up(now, still_there=False)
+        return None
+
+    def _give_up(self, now, still_there):
+        """Dejar esta naranja. Si ya se comprobó que no está, buscar la siguiente
+        de inmediato: esperar a que "salga" de un lugar ya vacío hacía que la
+        siguiente, al llegar a ese mismo punto, se tomara por la anterior y se
+        saltara."""
+        attempts = self.attempts
+        if still_there:
+            self._wait_for_exit(now)
+        else:
+            self._arm(now)
+        self.attempts = attempts  # para el mensaje de la estación
         return 'descartar'
 
     @property
@@ -241,6 +304,7 @@ class AutoController:
     # --- internos ---------------------------------------------------------
     def _arm(self, now):
         self.state = BUSCANDO
+        self.verify_since = None
         self.armed_at = now
         self.latest = {}
         self.present_since = None
@@ -286,10 +350,20 @@ class AutoController:
         return 'desplazada' if observation.boxes else 'vacia'
 
     def _left_the_spot(self):
-        # Todas las cámaras deben haber dejado de verla en su lugar al menos una
-        # vez. Es pegajoso a propósito: si la siguiente naranja llega al mismo
-        # punto, no borra que la anterior ya se fue.
-        return bool(self.spots) and all(camera in self.left for camera in self.spots)
+        # Es pegajoso a propósito: si la siguiente naranja llega al mismo punto,
+        # no borra que la anterior ya se fue.
+        if not self.spots:
+            return False
+        if all(camera in self.left for camera in self.spots):
+            return True
+        # Con la cinta en marcha basta una cámara. Exigir las dos hacía saltarse
+        # naranjas: YOLO tarda ~0,3 s y las cámaras se turnan, así que cada una
+        # se revisa cada ~0,6 s; en el segundo que avanza la cinta, una de las
+        # dos a veces solo alcanzaba a ver la vieja aún cerca de su lugar o la
+        # nueva ya llegando. El movimiento sostenido dentro de la zona de la
+        # cinta es lo que distingue esto de un fallo suelto de YOLO.
+        return (self.motion_frames >= self.min_motion_frames
+                and any(camera in self.left for camera in self.spots))
 
 
 class PresenceWatcher:
