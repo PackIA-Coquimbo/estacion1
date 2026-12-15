@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import time
 from urllib.parse import urlsplit
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
@@ -25,12 +26,54 @@ def _url(base_url, route):
     return base_url.rstrip('/') + route
 
 
+class E5Rejected(RuntimeError):
+    """E5 contestó, pero rechazó el envío. El texto lleva su motivo."""
+
+    def __init__(self, status, detail):
+        self.status, self.detail = status, detail
+        super().__init__(f'E5 respondió {status}: {detail}')
+
+
+def _open(request, timeout):
+    """urlopen, pero un 4xx/5xx de E5 se reporta con el motivo que da E5.
+
+    E5 explica sus rechazos en `detail` ("No hay un lote activo; inicia uno
+    desde el panel de producción"). Sin esto, en la estación solo se vería
+    "HTTP Error 409" y no habría cómo saber qué hacer.
+    """
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            return response.status, json.load(response)
+    except HTTPError as error:
+        detail = ''
+        try:
+            body = json.loads(error.read().decode('utf-8', 'replace'))
+            detail = body.get('detail', body) if isinstance(body, dict) else body
+        except Exception:
+            pass
+        if isinstance(detail, list):  # errores de validación de FastAPI
+            detail = '; '.join(str(item.get('msg', item)) if isinstance(item, dict) else str(item)
+                               for item in detail)
+        raise E5Rejected(error.code, detail or error.reason) from None
+
+
+def e5_fruit_id(lot, fruit):
+    """Id de la fruta tal como se registra en E5: único en toda su base.
+
+    En E5 `id_fruta` es clave en toda la base, no por lote, y E1 es quien lo
+    asigna para todas las estaciones. La estación numera N001, N002... en cada
+    arranque, así que enviar solo "N001" choca con la N001 de cualquier sesión
+    anterior (E5 responde 409). El lote de la estación se nombra con fecha y
+    hora de arranque, así que lote + número no se repite nunca.
+    """
+    return f'{lot}-{fruit}'
+
+
 def post_json(base_url, payload, timeout):
     data = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     request = Request(_url(base_url, '/api/v1/ingest/e1'), data=data,
                       headers={'Content-Type': 'application/json'}, method='POST')
-    with urlopen(request, timeout=timeout) as response:
-        return response.status, json.load(response)
+    return _open(request, timeout)
 
 
 def post_image(base_url, lot, fruit, filename, content, timeout, camera=None):
@@ -49,8 +92,7 @@ def post_image(base_url, lot, fruit, filename, content, timeout, camera=None):
     request = Request(_url(base_url, '/api/v1/ingest/e1/imagen'), data=b''.join(parts),
                       headers={'Content-Type': f'multipart/form-data; boundary={boundary}'},
                       method='POST')
-    with urlopen(request, timeout=timeout) as response:
-        return response.status, json.load(response)
+    return _open(request, timeout)
 
 
 def _ready_manifests(outbox, lot):
@@ -80,7 +122,8 @@ def _message(metadata):
             f"vistas y hay {len(metadata['vistas'])}")
     if not metadata['capture_complete']:
         raise ValueError('E5 solo recibe capturas completas')
-    return {'id_lote': metadata['id_lote'], 'id_fruta': metadata['id_fruta'], 'estacion': 'E1',
+    return {'id_lote': metadata['id_lote'],
+            'id_fruta': e5_fruit_id(metadata['id_lote'], metadata['id_fruta']), 'estacion': 'E1',
             'timestamp': metadata['timestamp'],
             'datos': {'validez_imagen': True, 'estado_captura': 'aceptada',
                       'posicion_correcta': True}}
@@ -108,8 +151,11 @@ def _check_identity(response, expected, label):
 def _verify(response, status, metadata):
     if status not in ACK_STATUSES:
         raise ValueError(f'E5 respondió {status} al registrar la fruta')
-    _check_identity(response, {'estacion': 'E1', 'id_lote': metadata['id_lote'],
-                               'id_fruta': metadata['id_fruta']}, 'registro')
+    # Sin id_lote: E5 reemplaza el lote por su "lote activo" y responde con
+    # ese. Exigir el propio hacía fallar todos los envíos.
+    _check_identity(response, {'estacion': 'E1',
+                               'id_fruta': e5_fruit_id(metadata['id_lote'],
+                                                       metadata['id_fruta'])}, 'registro')
 
 
 def _selected_views(metadata, mode):
@@ -210,15 +256,17 @@ def drain(outbox, lot, base_url, timeout=3., *, upload_image=True, views='mejor'
                     raise ValueError(f'Hash incorrecto en imagen E5: {photo}')
                 # El campo `camara` es informativo: hoy E5 no lo declara en su
                 # endpoint y lo descarta, igual que el nombre del archivo.
-                status, response = image_sender(base_url, lot, fruit, photo.name, data,
+                # El id registrado en E5 (ver e5_fruit_id). Se toma del mensaje
+                # congelado: la foto debe colgar de la misma fruta que se registró.
+                registered = record['message']['id_fruta']
+                status, response = image_sender(base_url, lot, registered, photo.name, data,
                                                 timeout, camera)
                 if status not in ACK_STATUSES:
                     raise ValueError(
                         f'E5 respondió {status} a la vista {camera}. 404 significa que la '
                         'fruta no quedó registrada antes; 415 que el formato no se admite; '
                         '413 que supera los 10 MiB.')
-                _check_identity(response, {'id_lote': lot, 'id_fruta': fruit},
-                                f'vista {camera}')
+                _check_identity(response, {'id_fruta': registered}, f'vista {camera}')
                 # Se marca vista por vista: un corte a mitad no reenvía lo ya subido.
                 record['vistas'][camera]['enviada'] = True
                 _save(record_path, record)

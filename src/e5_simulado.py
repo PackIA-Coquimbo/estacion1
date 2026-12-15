@@ -1,0 +1,210 @@
+"""E5 de mentira para probar la entrega sin la red del switch.
+
+Corre en el mismo PC y contesta como la API real de E5 (contrato v3 del
+repositorio de estacion5, revisado el 14 de diciembre):
+
+- exige un "lote activo" y reemplaza por él el id_lote que mande E1 (409 si no
+  hay lote activo);
+- id_fruta es único en toda la base: el mismo id en otro lote da 409;
+- la foto solo se acepta si la fruta ya se registró en el lote activo (404);
+- una foto repetida (misma fruta y mismo sha256) se acepta como duplicado.
+
+Además avisa en grande cualquier DUPLICADO, que es justo lo que no debe pasar,
+y muestra las fotos recibidas en http://127.0.0.1:8000/ (se actualiza solo).
+
+Uso:  python -m src.e5_simulado            (lote activo desde el arranque)
+      python -m src.e5_simulado --sin-lote (para probar el 409 de E5)
+"""
+
+import argparse
+from datetime import datetime
+from email.parser import BytesParser
+from email.policy import default as email_policy
+import hashlib
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import threading
+from urllib.parse import unquote
+
+FIRMAS = {'image/jpeg': b'\xff\xd8\xff', 'image/png': b'\x89PNG', 'image/webp': b'RIFF'}
+
+
+class EstadoE5:
+    def __init__(self, carpeta, lote_activo=True):
+        self.carpeta = Path(carpeta)
+        self.lock = threading.Lock()
+        self.lote = None
+        self.frutas = {}        # id_fruta -> {'lote', 'fotos': [(camara, archivo, sha)]}
+        self.lecturas = set()   # hash del payload, como hace E5
+        self.duplicados = 0
+        if lote_activo:
+            self.nuevo_lote()
+
+    def nuevo_lote(self):
+        self.lote = datetime.now().strftime('LOTE-SIM-%H%M%S')
+        print(f'[E5 simulado] lote activo: {self.lote}', flush=True)
+        return self.lote
+
+    def registrar(self, payload):
+        faltan = [k for k in ('id_fruta', 'estacion', 'timestamp', 'datos') if k not in payload]
+        if faltan or payload.get('estacion') != 'E1':
+            return 422, {'detail': f'payload inválido: faltan {faltan}' if faltan
+                         else 'estacion debe ser "E1"'}
+        datos = payload['datos']
+        for campo in ('validez_imagen', 'estado_captura', 'posicion_correcta'):
+            if campo not in datos:
+                return 422, {'detail': f'datos.{campo} es obligatorio'}
+        with self.lock:
+            if self.lote is None:
+                return 409, {'detail': 'No hay un lote activo; inicia uno desde el panel de producción'}
+            payload = {**payload, 'id_lote': self.lote}
+            fruta = payload['id_fruta']
+            clave = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+            respuesta = {'status': 'success', 'estacion': 'E1', 'id_lote': self.lote,
+                         'id_fruta': fruta, 'lectura_id': len(self.lecturas) + 1}
+            if clave in self.lecturas:
+                return 201, {**respuesta, 'duplicado': True}
+            existente = self.frutas.get(fruta)
+            if existente and existente['lote'] != self.lote:
+                return 409, {'detail': 'El id_fruta ya está asociado a otro lote'}
+            if existente:
+                print(f'[E5 simulado] AVISO: {fruta} se registró de nuevo con otros datos', flush=True)
+            self.lecturas.add(clave)
+            self.frutas.setdefault(fruta, {'lote': self.lote, 'fotos': []})
+        print(f'[E5 simulado] fruta registrada: {fruta}', flush=True)
+        return 201, {**respuesta, 'duplicado': False}
+
+    def foto(self, campos, archivo):
+        fruta = campos.get('id_fruta', '')
+        if not fruta or archivo is None:
+            return 422, {'detail': 'faltan id_fruta o imagen'}
+        tipo, contenido = archivo
+        with self.lock:
+            if self.lote is None:
+                return 409, {'detail': 'No hay un lote activo; inicia uno desde el panel de producción'}
+            registro = self.frutas.get(fruta)
+            if registro is None or registro['lote'] != self.lote:
+                return 404, {'detail': 'Registra primero la fruta E1 del lote activo antes de subir la imagen'}
+            if tipo not in FIRMAS or not contenido.startswith(FIRMAS[tipo]):
+                return 415, {'detail': 'Formato no admitido; usa JPEG, PNG o WebP'}
+            sha = hashlib.sha256(contenido).hexdigest()
+            camara = campos.get('camara', f'foto{len(registro["fotos"]) + 1}')
+            if any(s == sha for _, _, s in registro['fotos']):
+                self.duplicados += 1
+                print(f'[E5 simulado] *** DUPLICADO *** {fruta} {camara}: esta foto ya había '
+                      'llegado. La estación no debería reenviarla.', flush=True)
+                return 201, {'id_fruta': fruta, 'id_lote': self.lote, 'duplicado': True}
+            destino = self.carpeta / self.lote / f'{fruta}__{camara}.jpg'
+            destino.parent.mkdir(parents=True, exist_ok=True)
+            destino.write_bytes(contenido)
+            registro['fotos'].append((camara, destino, sha))
+            total = len(registro['fotos'])
+        print(f'[E5 simulado] foto {camara} de {fruta} ({len(contenido) // 1024} KB)'
+              + (f'  -> {fruta} completa con {total} fotos' if total >= 2 else ''), flush=True)
+        if total > 2:
+            print(f'[E5 simulado] *** {fruta} ya tiene {total} fotos: se esperaban 2 ***', flush=True)
+        return 201, {'id_fruta': fruta, 'id_lote': self.lote, 'duplicado': False}
+
+    def pagina(self):
+        with self.lock:
+            filas = []
+            for fruta, r in reversed(list(self.frutas.items())):
+                fotos = ''.join(
+                    f'<figure><img src="/foto/{escape(r["lote"])}/{escape(p.name)}">'
+                    f'<figcaption>{escape(c)}</figcaption></figure>' for c, p, _ in r['fotos'])
+                marca = 'ok' if len(r['fotos']) == 2 else 'mal'
+                filas.append(f'<section class="{marca}"><h2>{escape(fruta)} '
+                             f'<small>{len(r["fotos"])} fotos · {escape(r["lote"])}</small></h2>'
+                             f'<div>{fotos}</div></section>')
+            alerta = (f'<p class="alerta">{self.duplicados} fotos duplicadas recibidas</p>'
+                      if self.duplicados else '')
+            lote = escape(self.lote or 'ninguno (las estaciones reciben 409)')
+        return f'''<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="3">
+<title>E5 simulado</title><style>
+body{{font-family:Arial,sans-serif;margin:24px;color:#073565}} small{{color:#526779;font-weight:normal}}
+section{{border:2px solid #B9D8E9;border-radius:8px;padding:8px 14px;margin:10px 0}}
+section.mal{{border-color:#e07000}} figure{{display:inline-block;margin:4px 10px 4px 0}}
+img{{height:180px;border-radius:4px}} .alerta{{background:#c62828;color:#fff;padding:8px 12px;border-radius:6px}}
+</style><h1>E5 simulado <small>lote activo: {lote}</small></h1>{alerta}
+<p>{len(self.frutas)} naranjas recibidas</p>{''.join(filas) or '<p>Esperando envíos de E1…</p>'}'''
+
+
+def handler_para(estado):
+    class Handler(BaseHTTPRequestHandler):
+        def _responder(self, codigo, cuerpo, tipo='application/json'):
+            datos = cuerpo if isinstance(cuerpo, bytes) else (
+                cuerpo.encode('utf-8') if isinstance(cuerpo, str)
+                else json.dumps(cuerpo, ensure_ascii=False).encode('utf-8'))
+            self.send_response(codigo)
+            self.send_header('Content-Type', tipo)
+            self.send_header('Content-Length', str(len(datos)))
+            self.end_headers()
+            self.wfile.write(datos)
+
+        def do_GET(self):
+            if self.path in ('/', '/index.html'):
+                return self._responder(200, estado.pagina(), 'text/html; charset=utf-8')
+            if self.path.startswith('/foto/'):
+                ruta = (estado.carpeta / unquote(self.path[6:])).resolve()
+                if estado.carpeta.resolve() in ruta.parents and ruta.is_file():
+                    return self._responder(200, ruta.read_bytes(), 'image/jpeg')
+            return self._responder(404, {'detail': 'No encontrado'})
+
+        def do_POST(self):
+            largo = int(self.headers.get('Content-Length', 0))
+            cuerpo = self.rfile.read(largo)
+            if self.path == '/api/v1/lotes':
+                return self._responder(201, {'id_lote': estado.nuevo_lote()})
+            if self.path == '/api/v1/ingest/e1':
+                try:
+                    payload = json.loads(cuerpo)
+                except ValueError:
+                    return self._responder(422, {'detail': 'JSON inválido'})
+                return self._responder(*estado.registrar(payload))
+            if self.path == '/api/v1/ingest/e1/imagen':
+                mensaje = BytesParser(policy=email_policy).parsebytes(
+                    b'Content-Type: ' + self.headers.get('Content-Type', '').encode() + b'\r\n\r\n' + cuerpo)
+                campos, archivo = {}, None
+                for parte in mensaje.iter_parts():
+                    nombre = parte.get_param('name', header='content-disposition')
+                    if parte.get_filename() is not None:
+                        archivo = (parte.get_content_type(), parte.get_payload(decode=True) or b'')
+                    elif nombre:
+                        campos[nombre] = parte.get_content().strip()
+                return self._responder(*estado.foto(campos, archivo))
+            return self._responder(404, {'detail': 'Ruta desconocida'})
+
+        def log_message(self, *args):
+            pass
+
+    return Handler
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--puerto', type=int, default=8000)
+    parser.add_argument('--host', default='127.0.0.1',
+                        help='127.0.0.1 = solo este PC (por defecto)')
+    parser.add_argument('--carpeta', type=Path, default=Path('logs/e5_simulado'))
+    parser.add_argument('--sin-lote', action='store_true',
+                        help='Arrancar sin lote activo, para ver el 409 de E5')
+    args = parser.parse_args(argv)
+    estado = EstadoE5(args.carpeta, lote_activo=not args.sin_lote)
+    servidor = ThreadingHTTPServer((args.host, args.puerto), handler_para(estado))
+    print(f'[E5 simulado] escuchando en http://{args.host}:{args.puerto}/  (Ctrl+C para cerrar)',
+          flush=True)
+    try:
+        servidor.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        servidor.server_close()
+        print(f'[E5 simulado] {len(estado.frutas)} naranjas, {estado.duplicados} duplicados.')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

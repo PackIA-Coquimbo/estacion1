@@ -29,6 +29,9 @@ def detector(rows, **kwargs):
     instance.test_time_augment = kwargs.get('test_time_augment', False)
     instance.nms_iou = kwargs.get('nms_iou', None)
     instance.max_detections = kwargs.get('max_detections', 30)
+    # Estas pruebas cuentan los reintentos de recorte y aumento; el giro
+    # tiene las suyas en test_yolo_pipeline.
+    instance.try_flipped = kwargs.get('try_flipped', False)
     calls = []
 
     class Model:

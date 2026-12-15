@@ -51,7 +51,8 @@ class E5SenderTests(unittest.TestCase):
                 if fail_json[0]:
                     fail_json[0] = False
                     raise TimeoutError('respuesta E5 perdida')
-                return 201, {'estacion': 'E1', 'id_lote': 'L1', 'id_fruta': 'N001'}
+                # Como E5 real: responde con SU lote activo y el id único de E1.
+                return 201, {'estacion': 'E1', 'id_lote': 'LOTE-E5', 'id_fruta': 'L1-N001'}
 
             def image_sender(url, lot, fruit, name, data, timeout, camera=None):
                 photos.append((lot, fruit, name, data))

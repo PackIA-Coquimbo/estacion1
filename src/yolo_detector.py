@@ -41,10 +41,11 @@ class YoloOrangeDetector:
     test_time_augment = False
     nms_iou = None
     max_detections = 30
+    try_flipped = True
 
     def __init__(self, model_path, confidence=0.55, multi_fruit=False,
                  test_time_augment=False, accept_fruit_classes=False,
-                 nms_iou=None, max_detections=30):
+                 nms_iou=None, max_detections=30, try_flipped=True):
         if not Path(model_path).is_file():
             raise RuntimeError(f"Falta el modelo local: {model_path}")
         from ultralytics import YOLO
@@ -56,6 +57,10 @@ class YoloOrangeDetector:
         self.test_time_augment = test_time_augment
         self.nms_iou = nms_iou
         self.max_detections = max_detections
+        # El modelo se entrenó con naranjas al derecho y es sensible a la
+        # orientación: con la cámara montada de cabeza, una naranja con manchas
+        # verdes bajó de 0,84 a 0,07. Si no la ve, se prueba la imagen girada.
+        self.try_flipped = try_flipped
         wanted = FRUIT_CLASS_NAMES if accept_fruit_classes else ORANGE_CLASS_NAMES
         self.orange_ids = [i for i, name in self.model.names.items()
                            if name.lower() in wanted]
@@ -92,7 +97,7 @@ class YoloOrangeDetector:
         rx1, ry1, rx2, ry2 = config.roi
         best_confidence = 0.0
 
-        def detect(source, offset=(0, 0), crop=False, augment=False):
+        def detect(source, offset=(0, 0), crop=False, augment=False, flipped=False):
             nonlocal best_confidence
             result = self.model.predict(
                 source, **self._predict_options(confidence_limit, augment))[0]
@@ -104,6 +109,10 @@ class YoloOrangeDetector:
                     continue
                 x1, x2 = x1 + offset[0], x2 + offset[0]
                 y1, y2 = y1 + offset[1], y2 + offset[1]
+                if flipped:
+                    # De vuelta a las coordenadas de la imagen original.
+                    x1, y1, x2, y2 = (image.width - x2, image.height - y2,
+                                      image.width - x1, image.height - y1)
                 cx, cy = (x1 + x2) / 2 / image.width, (y1 + y2) / 2 / image.height
                 if rx1 <= cx <= rx2 and ry1 <= cy <= ry2:
                     best_confidence = max(best_confidence, float(confidence))
@@ -114,6 +123,13 @@ class YoloOrangeDetector:
         candidates = detect(image)
         retried = False
         augmented = False
+        flipped = False
+        if not candidates and self.try_flipped:
+            # Antes que el recorte: con la cámara de cabeza el recorte no la
+            # rescataba y la imagen girada sí (9 de 9 con la naranja verde).
+            from PIL import Image
+            candidates = detect(image.transpose(Image.Transpose.ROTATE_180), flipped=True)
+            flipped = bool(candidates)
         if not candidates:
             # Improve the effective resolution of smaller lateral fruit, without
             # lowering the acceptance threshold or treating apples as oranges.
@@ -141,7 +157,7 @@ class YoloOrangeDetector:
                                   {'frutas_detectadas': detected,
                                    'mejor_confianza_yolo': round(best_confidence, 4),
                                    'umbral_yolo': confidence_limit, 'reintento_zona': retried,
-                                   'aumento_inferencia': augmented},
+                                   'aumento_inferencia': augmented, 'imagen_girada': flipped},
                                   candidates=found)
         if detected == 1:
             bounds, confidence = candidates[0]
@@ -160,6 +176,6 @@ class YoloOrangeDetector:
                               {'confianza_yolo': round(confidence, 4),
                                'frutas_detectadas': detected,
                                'umbral_yolo': confidence_limit, 'reintento_zona': retried,
-                               'aumento_inferencia': augmented,
+                               'aumento_inferencia': augmented, 'imagen_girada': flipped,
                                'ancho_fruta_px': x2 - x1, 'alto_fruta_px': y2 - y1},
                               bounds, found)

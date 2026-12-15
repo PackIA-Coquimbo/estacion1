@@ -76,10 +76,17 @@ class E5Sender:
     así que llamarlo de más no reenvía nada ni duplica registros.
     """
 
-    def __init__(self, outbox, base_url, timeout=3., views='mejor', drainer=None):
+    def __init__(self, outbox, base_url, timeout=3., views='mejor', drainer=None,
+                 retry_every=10., log=print):
         self.outbox, self.base_url = Path(outbox), base_url
         self.timeout, self.views = timeout, views
         self._drainer = drainer
+        # Si E5 no responde (apagada, sin lote activo, cable suelto), las fotos
+        # ya están guardadas: se reintenta solo cada `retry_every` segundos.
+        # Sin esto, lo de la última naranja no se enviaba nunca.
+        self.retry_every = retry_every
+        self.log = log
+        self.pending_lot = None
         self.jobs = Queue()
         self.sent = 0
         self.errors = []
@@ -99,19 +106,38 @@ class E5Sender:
 
     def _run(self):
         while True:
-            lot = self.jobs.get()
+            try:
+                lot = self.jobs.get(timeout=self.retry_every)
+            except Empty:
+                if self.pending_lot is None:
+                    continue
+                lot = self.pending_lot
             if lot is None:
                 return
             try:
-                self.sent += self._drain(lot)
+                sent = self._drain(lot)
             except Exception as exc:
-                # Una E5 caída no puede tumbar la estación: se anota y sigue.
-                self.errors.append(f'{type(exc).__name__}: {exc}')
+                # Una E5 caída no puede tumbar la estación: se anota y se reintenta.
+                message = str(exc) or type(exc).__name__
+                if self.pending_lot is None:
+                    self.log(f'E5 no recibió el envío: {message}. Las fotos quedan '
+                             f'guardadas y se reintenta cada {self.retry_every:.0f} s.')
+                self.pending_lot = lot
+                self.errors.append(message)
                 del self.errors[:-3]
+                continue
+            if self.pending_lot is not None:
+                self.log('E5 volvió a responder: se enviaron los pendientes.')
+            self.pending_lot = None
+            self.errors.clear()
+            self.sent += sent
+            if sent:
+                self.log(f'E5: recibió {sent} naranja(s) con sus fotos '
+                         f'({self.sent} en esta sesión).')
 
     def status(self):
         if self.errors:
-            return f'E5: {self.sent} enviadas, ultimo error {self.errors[-1][:48]}'
+            return f'E5: {self.sent} enviadas | reintentando: {self.errors[-1][:44]}'
         return f'E5: {self.sent} enviadas'
 
     def close(self):
@@ -284,6 +310,21 @@ class CycleRunner:
             self.e5.close()
 
 
+def e5_reachability(base_url, timeout=2.):
+    """Al arrancar, decir si E5 contesta. Una línea, sin detener la estación."""
+    import socket
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(base_url)
+    host, port = parts.hostname, parts.port or (443 if parts.scheme == 'https' else 80)
+    try:
+        socket.create_connection((host, port), timeout=timeout).close()
+        return f'E5 responde en {host}:{port}.'
+    except OSError as exc:
+        return (f'AVISO: E5 no responde en {host}:{port} ({exc}). La estación captura '
+                'igual; las fotos quedan guardadas y se envían solas cuando E5 responda.')
+
+
 def settings_from_args(args):
     return CycleSettings(stabilization=args.stabilization, burst=args.cycle_burst,
                          timeout=args.cycle_timeout, max_candidates=args.cycle_candidates,
@@ -385,6 +426,7 @@ def run(args, configs, references):
                          e5_views=getattr(args, 'e5_vistas', 'mejor'))
     if runner.e5 is not None:
         print(f'Entrega a E5 activada: {args.enviar_e5}', flush=True)
+        print(e5_reachability(args.enviar_e5), flush=True)
     if args.image:
         runner.request_limit = args.max_cycles
     try:
@@ -506,7 +548,17 @@ def live(args, runner):
             state = cycle.state if cycle else 'WAITING'
             identity = (cycle.capture_id, state) if cycle else None
             if cycle and state in {'READY', 'INCOMPLETE', 'ERROR'} and identity != announced:
-                print(f'{fruit}: {state} | {cycle.result or cycle.reasons}')
+                if auto is not None:
+                    validas = len(cycle.selected or {})
+                    if state == 'READY':
+                        print(f'{fruit}: COMPLETA ({validas}/{len(runner.cameras)} fotos)'
+                              + (' -> se envía a E5' if runner.e5 else ''))
+                    else:
+                        motivos = {c: dict(r) for c, r in cycle.reasons.items() if r}
+                        print(f'{fruit}: incompleta ({validas}/{len(runner.cameras)} fotos) '
+                              f'| motivos: {motivos}')
+                else:
+                    print(f'{fruit}: {state} | {cycle.result or cycle.reasons}')
                 announced = identity
                 if auto is not None:
                     decision = auto.cycle_finished(state == 'READY',

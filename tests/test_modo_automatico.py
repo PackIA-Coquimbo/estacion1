@@ -451,10 +451,11 @@ class TestEstacionCompleta(unittest.TestCase):
             Mundo(guion, fin=22.5), YoloFalso())
         self.assertEqual(completas, ['N001', 'N002'], log)
         self.assertEqual(incompletas, [], log)
-        self.assertEqual([m['id_fruta'] for m in mensajes], ['N001', 'N002'])
+        # En E5 el id va con el lote delante: es único en toda su base.
+        self.assertEqual([m['id_fruta'] for m in mensajes], ['L_PRUEBA-N001', 'L_PRUEBA-N002'])
         # Una foto por cámara por naranja: dos por naranja, nada repetido.
-        self.assertEqual(sorted(fotos), [('N001', 'camara_0'), ('N001', 'camara_1'),
-                                         ('N002', 'camara_0'), ('N002', 'camara_1')])
+        self.assertEqual(sorted(fotos), [('L_PRUEBA-N001', 'camara_0'), ('L_PRUEBA-N001', 'camara_1'),
+                                         ('L_PRUEBA-N002', 'camara_0'), ('L_PRUEBA-N002', 'camara_1')])
 
     def test_cinta_en_movimiento_sin_huecos(self):
         """Presentación: la cinta avanza sola y se detiene 4,5 s en la estación."""
