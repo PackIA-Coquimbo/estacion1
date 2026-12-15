@@ -36,7 +36,9 @@ class EntrypointTests(unittest.TestCase):
     def test_cycle_launcher_has_no_legacy_auto_flag_and_forwards_three_indices(self):
         with patch('src.windows_camera_launcher.discover_cameras', return_value=[(1, 'A'), (2, 'B'), (3, 'C')]), \
              patch('builtins.input', return_value='L1'), patch('subprocess.call', return_value=0) as call:
-            self.assertEqual(windows_camera_launcher.main(['--timed-cycle']), 0)
+            # Tres cámaras hay que pedirlas: el default del montaje son dos.
+            self.assertEqual(
+                windows_camera_launcher.main(['--timed-cycle', '--cameras', '3']), 0)
             command = call.call_args.args[0]
             self.assertIn('--timed-cycle', command)
             self.assertNotIn('--auto', command)

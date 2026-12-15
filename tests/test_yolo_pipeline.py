@@ -46,6 +46,61 @@ class YoloTests(unittest.TestCase):
         self.assertEqual(position.subject_bounds,(492,222,772,502))
         self.assertLess(calls[1][0],calls[0][0])
 
+    def test_flipped_image_recovers_upside_down_fruit_at_original_coordinates(self):
+        """Cámara montada de cabeza: la naranja solo se ve en la imagen girada."""
+        detector=self.detector([]); detector.try_flipped=True
+        calls=[]
+        class Model:
+            def predict(self,source,**kwargs):
+                calls.append(source)
+                rows=[] if len(calls)==1 else [[500,220,780,500,.8,49]]
+                return [type('Result',(),{'boxes':Boxes(rows)})()]
+        detector.model=Model()
+        position=detector(Image.new('RGB',(1280,720)),None,CaptureConfig())
+        self.assertEqual(len(calls),2)
+        self.assertEqual(calls[1].size,(1280,720))
+        self.assertTrue(position.correct)
+        self.assertTrue(position.metrics['imagen_girada'])
+        # (500,220,780,500) en la girada es (1280-780, 720-500, 1280-500, 720-220).
+        self.assertEqual(position.subject_bounds,(500,220,780,500))
+
+    def test_flipped_box_maps_back_off_center(self):
+        detector=self.detector([]); detector.try_flipped=True
+        calls=[]
+        class Model:
+            def predict(self,source,**kwargs):
+                calls.append(source)
+                rows=[] if len(calls)==1 else [[400,200,600,400,.8,49]]
+                return [type('Result',(),{'boxes':Boxes(rows)})()]
+        detector.model=Model()
+        position=detector(Image.new('RGB',(1280,720)),None,CaptureConfig())
+        self.assertEqual(position.subject_bounds,(680,320,880,520))
+
+    def test_flipped_image_is_rendered_upside_down(self):
+        """Lo que recibe el modelo en el segundo intento es la imagen girada 180."""
+        detector=self.detector([]); detector.try_flipped=True
+        image=Image.new('RGB',(1280,720)); image.putpixel((0,0),(255,0,0))
+        calls=[]
+        class Model:
+            def predict(self,source,**kwargs):
+                calls.append(source.copy())
+                return [type('Result',(),{'boxes':Boxes([])})()]
+        detector.model=Model()
+        detector(image,None,CaptureConfig())
+        self.assertEqual(calls[1].getpixel((1279,719)),(255,0,0))
+
+    def test_found_fruit_does_not_pay_for_the_flipped_attempt(self):
+        detector=self.detector([]); detector.try_flipped=True
+        calls=[]
+        class Model:
+            def predict(self,source,**kwargs):
+                calls.append(1)
+                return [type('Result',(),{'boxes':Boxes([[500,220,780,500,.8,49]])})()]
+        detector.model=Model()
+        position=detector(Image.new('RGB',(1280,720)),None,CaptureConfig())
+        self.assertEqual(len(calls),1)
+        self.assertFalse(position.metrics['imagen_girada'])
+
     def test_camera_specific_threshold_does_not_accept_low_confidence(self):
         detector=self.detector([[500,220,780,500,.6,49]])
         position=detector(Image.new('RGB',(1280,720)),None,CaptureConfig(yolo_confidence=.7))
@@ -56,6 +111,8 @@ class YoloTests(unittest.TestCase):
     def detector(self, rows):
         detector=object.__new__(YoloOrangeDetector)
         detector.confidence=0.55; detector.orange_ids=[49]
+        # Estas pruebas cubren el recorte; el giro tiene las suyas.
+        detector.try_flipped=False
         class Model:
             def predict(self,*args,**kwargs):
                 return [type('Result',(),{'boxes':Boxes(rows)})()]

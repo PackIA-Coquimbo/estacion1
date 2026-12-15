@@ -1,3 +1,4 @@
 @echo off
+REM Alias historico de iniciar_estacion.bat.
 cd /d "%~dp0"
-call iniciar_estacion1_tres_camaras.bat --timed-cycle %*
+call iniciar_estacion.bat %*

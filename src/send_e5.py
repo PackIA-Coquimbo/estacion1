@@ -5,7 +5,8 @@ import json
 from pathlib import Path
 import time
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 from .channel_lock import ChannelLock
@@ -25,12 +26,82 @@ def _url(base_url, route):
     return base_url.rstrip('/') + route
 
 
+class E5Rejected(RuntimeError):
+    """E5 contestó, pero rechazó el envío. El texto lleva su motivo."""
+
+    def __init__(self, status, detail):
+        self.status, self.detail = status, detail
+        super().__init__(f'E5 respondió {status}: {detail}')
+
+
+class E5Unreachable(ConnectionError):
+    """No se pudo hablar con E5: apagada, IP equivocada, sin cable o firewall."""
+
+    def __init__(self, url, reason):
+        parts = urlsplit(url)
+        self.address = f'{parts.hostname}:{parts.port or 80}'
+        reason = getattr(reason, 'strerror', None) or str(reason)
+        super().__init__(f'no se conecta a {self.address} ({reason})')
+
+
+# E5 está en la red local: se le habla directo. Python toma el proxy que tenga
+# configurado Windows incluso para direcciones locales, y por ahí la conexión
+# a E5 (o al E5 simulado en 127.0.0.1) puede no llegar nunca.
+_DIRECT = build_opener(ProxyHandler({}))
+
+
+def _open(request, timeout):
+    """urlopen, pero un 4xx/5xx de E5 se reporta con el motivo que da E5.
+
+    E5 explica sus rechazos en `detail` ("No hay un lote activo; inicia uno
+    desde el panel de producción"). Sin esto, en la estación solo se vería
+    "HTTP Error 409" y no habría cómo saber qué hacer.
+    """
+    try:
+        with _DIRECT.open(request, timeout=timeout) as response:
+            return response.status, json.load(response)
+    except HTTPError as error:
+        detail = ''
+        try:
+            body = json.loads(error.read().decode('utf-8', 'replace'))
+            detail = body.get('detail', body) if isinstance(body, dict) else body
+        except Exception:
+            pass
+        if isinstance(detail, list):  # errores de validación de FastAPI
+            detail = '; '.join(str(item.get('msg', item)) if isinstance(item, dict) else str(item)
+                               for item in detail)
+        raise E5Rejected(error.code, detail or error.reason) from None
+    except URLError as error:
+        # Sin respuesta: se dice a qué dirección se intentó y por qué falló,
+        # en vez de "<urlopen error ...>".
+        raise E5Unreachable(request.full_url, error.reason) from None
+
+
+def e5_fruit_id(lot, fruit):
+    """Id de la fruta tal como se registra en E5: único en toda su base.
+
+    En E5 `id_fruta` es clave en toda la base, no por lote, y E1 es quien lo
+    asigna para todas las estaciones. La estación numera N001, N002... en cada
+    arranque, así que enviar solo "N001" choca con la N001 de cualquier sesión
+    anterior (E5 responde 409). El lote de la estación se nombra con fecha y
+    hora de arranque, así que lote + número no se repite nunca.
+    """
+    return f'{lot}-{fruit}'
+
+
 def post_json(base_url, payload, timeout):
     data = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     request = Request(_url(base_url, '/api/v1/ingest/e1'), data=data,
                       headers={'Content-Type': 'application/json'}, method='POST')
-    with urlopen(request, timeout=timeout) as response:
-        return response.status, json.load(response)
+    return _open(request, timeout)
+
+
+def post_error(base_url, error, timeout=3.):
+    """Un error de la estación a E5 (POST /api/v1/ingest/e1/error, guía de E5)."""
+    data = json.dumps(error, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    request = Request(_url(base_url, '/api/v1/ingest/e1/error'), data=data,
+                      headers={'Content-Type': 'application/json'}, method='POST')
+    return _open(request, timeout)
 
 
 def post_image(base_url, lot, fruit, filename, content, timeout, camera=None):
@@ -49,8 +120,7 @@ def post_image(base_url, lot, fruit, filename, content, timeout, camera=None):
     request = Request(_url(base_url, '/api/v1/ingest/e1/imagen'), data=b''.join(parts),
                       headers={'Content-Type': f'multipart/form-data; boundary={boundary}'},
                       method='POST')
-    with urlopen(request, timeout=timeout) as response:
-        return response.status, json.load(response)
+    return _open(request, timeout)
 
 
 def _ready_manifests(outbox, lot):
@@ -71,9 +141,17 @@ def _ready_manifests(outbox, lot):
 
 
 def _message(metadata):
-    if len(metadata['vistas']) != 3 or not metadata['capture_complete']:
-        raise ValueError('E5 solo recibe capturas completas de tres vistas')
-    return {'id_lote': metadata['id_lote'], 'id_fruta': metadata['id_fruta'], 'estacion': 'E1',
+    # El número de vistas lo fija la estación, no esta validación: con dos
+    # cámaras conectadas, exigir tres aquí impide enviar nada.
+    expected = metadata.get('camaras_esperadas') or []
+    if not expected or len(metadata['vistas']) != len(expected):
+        raise ValueError(
+            f"E5 solo recibe capturas completas: se esperaban {len(expected) or '?'} "
+            f"vistas y hay {len(metadata['vistas'])}")
+    if not metadata['capture_complete']:
+        raise ValueError('E5 solo recibe capturas completas')
+    return {'id_lote': metadata['id_lote'],
+            'id_fruta': e5_fruit_id(metadata['id_lote'], metadata['id_fruta']), 'estacion': 'E1',
             'timestamp': metadata['timestamp'],
             'datos': {'validez_imagen': True, 'estado_captura': 'aceptada',
                       'posicion_correcta': True}}
@@ -101,8 +179,11 @@ def _check_identity(response, expected, label):
 def _verify(response, status, metadata):
     if status not in ACK_STATUSES:
         raise ValueError(f'E5 respondió {status} al registrar la fruta')
-    _check_identity(response, {'estacion': 'E1', 'id_lote': metadata['id_lote'],
-                               'id_fruta': metadata['id_fruta']}, 'registro')
+    # Sin id_lote: E5 reemplaza el lote por su "lote activo" y responde con
+    # ese. Exigir el propio hacía fallar todos los envíos.
+    _check_identity(response, {'estacion': 'E1',
+                               'id_fruta': e5_fruit_id(metadata['id_lote'],
+                                                       metadata['id_fruta'])}, 'registro')
 
 
 def _selected_views(metadata, mode):
@@ -203,15 +284,17 @@ def drain(outbox, lot, base_url, timeout=3., *, upload_image=True, views='mejor'
                     raise ValueError(f'Hash incorrecto en imagen E5: {photo}')
                 # El campo `camara` es informativo: hoy E5 no lo declara en su
                 # endpoint y lo descarta, igual que el nombre del archivo.
-                status, response = image_sender(base_url, lot, fruit, photo.name, data,
+                # El id registrado en E5 (ver e5_fruit_id). Se toma del mensaje
+                # congelado: la foto debe colgar de la misma fruta que se registró.
+                registered = record['message']['id_fruta']
+                status, response = image_sender(base_url, lot, registered, photo.name, data,
                                                 timeout, camera)
                 if status not in ACK_STATUSES:
                     raise ValueError(
                         f'E5 respondió {status} a la vista {camera}. 404 significa que la '
                         'fruta no quedó registrada antes; 415 que el formato no se admite; '
                         '413 que supera los 10 MiB.')
-                _check_identity(response, {'id_lote': lot, 'id_fruta': fruit},
-                                f'vista {camera}')
+                _check_identity(response, {'id_fruta': registered}, f'vista {camera}')
                 # Se marca vista por vista: un corte a mitad no reenvía lo ya subido.
                 record['vistas'][camera]['enviada'] = True
                 _save(record_path, record)
@@ -229,7 +312,7 @@ def main(argv=None):
     parser.add_argument('--vistas', choices=('todas', 'mejor'), default='mejor',
                         help="Imágenes a subir a E5, que son opcionales y solo para su "
                              "trazabilidad. 'mejor' (por defecto) sube la más nítida; "
-                             "'todas' sube una por cámara. Las tres vistas que E2 necesita "
+                             "'todas' sube una por cámara. Las vistas que E2 necesita "
                              "NO van por aquí: E5 no reenvía a E2")
     args = parser.parse_args(argv)
     try:

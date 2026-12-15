@@ -1,4 +1,4 @@
-"""PackIA estación 1: una fruta, una a tres vistas, un manifiesto de entrega."""
+"""PackIA estación 1: una fruta, una vista por cámara, un manifiesto de entrega."""
 
 import argparse
 from datetime import datetime, timezone
@@ -282,6 +282,30 @@ def parse_args() -> argparse.Namespace:
                         help="Umbral independiente de cámara 1; no bajarlo sin validar")
     parser.add_argument("--yolo-confidence-3", type=float, default=None,
                         help="Umbral independiente de cámara 2; no bajarlo sin validar")
+    parser.add_argument("--auto-ciclo", dest="auto_ciclo", action="store_true",
+                        help="Modo automático: captura cada naranja una sola vez, la envía, "
+                             "y espera a que salga de su lugar antes de buscar la siguiente")
+    parser.add_argument("--auto-intentos", dest="auto_intentos", type=int, default=3,
+                        help="Intentos con la misma naranja si la captura sale incompleta "
+                             "(por defecto 3)")
+    parser.add_argument("--auto-sensibilidad", dest="auto_sensibilidad", type=float,
+                        default=1.,
+                        help="Porcentaje de la zona de la cinta que debe cambiar entre cuadros "
+                             "para contar como movimiento (por defecto 1)")
+    parser.add_argument("--auto-quietud", dest="auto_quietud", type=float, default=.4,
+                        help="Segundos quieta la escena antes de capturar (por defecto 0,4)")
+    parser.add_argument("--auto-movimiento", dest="auto_movimiento", type=int, default=6,
+                        help="Cuadros en movimiento que indican que la cinta avanzó "
+                             "(por defecto 6)")
+    parser.add_argument("--enviar-e5", dest="enviar_e5", default=None,
+                        help="Base HTTP de E5 (ej. http://192.168.0.10:8000). Con esto el "
+                             "ciclo entrega cada captura completa a E5 en segundo plano")
+    parser.add_argument("--e5-timeout", dest="e5_timeout", type=float, default=3.,
+                        help="Segundos de espera por petición a E5 (por defecto 3)")
+    parser.add_argument("--e5-vistas", dest="e5_vistas", choices=("mejor", "todas"),
+                        default="mejor",
+                        help="Cuántas fotos subir a E5: 'mejor' una por naranja (trazabilidad, "
+                             "lo que E5 pide) o 'todas' una por cámara")
     parser.add_argument("--multi-fruta", action="store_true",
                         help="Cinta con varias naranjas en la zona: fotografía la mejor "
                              "candidata en vez de rechazar el fotograma")
@@ -375,7 +399,7 @@ def parse_args() -> argparse.Namespace:
                         help="Cuadro visible cámara 3")
     parser.add_argument("--confirm-position", action="store_true", help="Confirmación visual del operador")
     parser.add_argument("--auto", action="store_true", help="Ráfaga por fruta al pasar; calibración B solo con detector background")
-    parser.add_argument('--timed-cycle', action='store_true', help='Ciclo de tres cámaras iniciado con C; repetición offline con --image/2/3')
+    parser.add_argument('--timed-cycle', action='store_true', help='Ciclo temporizado iniciado con C; repetición offline con --image/2/3')
     parser.add_argument('--cycle-timeout', type=float, default=4.)
     parser.add_argument('--stabilization', type=float, default=.4)
     parser.add_argument('--cycle-burst', type=float, default=2.4)
@@ -789,16 +813,15 @@ def main() -> int:
                               if index is not None))
             if configured < 1:
                 raise ValueError('El ciclo requiere al menos una cámara o imagen')
-            if configured < 3:
-                print(f'Estación configurada con {configured} cámaras. El contrato con '
-                      'E2 define tres vistas: acuérdalo con ese equipo antes de '
-                      'entregar en producción.')
+            print(f'Estación configurada con {configured} cámaras: una foto por '
+                  f'cámara, {configured} por naranja. E2 debe esperar ese mismo '
+                  f'número (--expected-photos {configured}).')
             if not 1 <= args.inference_threads <= 32:
                 raise ValueError('--inference-threads debe estar entre 1 y 32')
             if args.max_cycles < 1:
                 raise ValueError('--max-cycles debe ser positivo')
             if not args.image and len({args.camera, args.camera_2, args.camera_3}) != 3:
-                raise ValueError('Las tres cámaras deben tener índices distintos')
+                raise ValueError('Cada cámara debe tener un índice distinto')
             if args.auto_rotate:
                 raise ValueError('Fija --rotate/2/3 antes del ciclo; --auto-rotate pertenece al modo legado')
             import torch

@@ -27,16 +27,24 @@ def validate_response(result, identity, expected_names):
     if (result.get('station_id') != 2 or result.get('orange_id') != identity['orange_id']
             or result.get('id_lote') != identity['lot_id'] or result.get('id_fruta') != identity['fruit_id']):
         raise ValueError('Respuesta E2 con identidad distinta; pendiente conservado')
-    if (not result.get('complete') or result.get('expected_photos') != 3
-            or result.get('photos_count') != 3
+    # Se confronta contra las fotos realmente enviadas, no contra tres fijas: el
+    # número de cámaras lo decide esta estación y E2 debe estar configurado igual.
+    expected = len(expected_names)
+    if (not result.get('complete') or result.get('expected_photos') != expected
+            or result.get('photos_count') != expected
             or {p.get('image_name') for p in result.get('photos', [])} != set(expected_names)):
-        raise ValueError('E2 no confirmó tres fotos; revisar --expected-photos 3 y la política de incompletas')
+        raise ValueError(
+            f'E2 no confirmó las {expected} fotos enviadas (respondió '
+            f"expected_photos={result.get('expected_photos')}, "
+            f"photos_count={result.get('photos_count')}). Configura su listener con "
+            f'--expected-photos {expected}')
 
 
 def drain_grouped(outbox, channel, timeout=10., clock=time.monotonic):
     """Return confirmed oranges, never individual views. No speculative re-upload.
 
-    Configure the real receiver with --expected-photos 3 before using this adapter.
+    Configure the real receiver with --expected-photos matching this station's
+    camera count (see `camaras_esperadas` in each manifest) before using this adapter.
     Retain its result files: they permit crash recovery without reclassification.
     """
     if timeout <= 0:
@@ -68,8 +76,9 @@ def drain_grouped(outbox, channel, timeout=10., clock=time.monotonic):
                 update_delivery(manifest, 'delivered')
                 continue
             views = {v['camara']: v for v in metadata['vistas']}
+            cameras = metadata.get('camaras_esperadas') or list(CAMERAS)
             photos = {}
-            for number, camera in enumerate(CAMERAS, 1):
+            for number, camera in enumerate(cameras, 1):
                 view = views[camera]
                 photo = manifest.parent/Path(view['imagen']).name
                 image_data = photo.read_bytes()

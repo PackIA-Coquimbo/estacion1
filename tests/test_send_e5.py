@@ -26,7 +26,8 @@ class E5SenderTests(unittest.TestCase):
                    'timestamp': '2026-12-04T12:00:00Z',
                    'datos': {'validez_imagen': True, 'estado_captura': 'aceptada',
                              'posicion_correcta': True}}
-        with patch('src.send_e5.urlopen', side_effect=fake_urlopen):
+        # Conexión directa, sin el proxy de Windows: se intercepta ese abridor.
+        with patch('src.send_e5._DIRECT.open', side_effect=fake_urlopen):
             post_json('http://localhost:8000', message, 3)
             post_image('http://localhost:8000', 'L1', 'N001', 'foto.jpg',
                        b'\xff\xd8\xff\xd9', 3)
@@ -51,7 +52,8 @@ class E5SenderTests(unittest.TestCase):
                 if fail_json[0]:
                     fail_json[0] = False
                     raise TimeoutError('respuesta E5 perdida')
-                return 201, {'estacion': 'E1', 'id_lote': 'L1', 'id_fruta': 'N001'}
+                # Como E5 real: responde con SU lote activo y el id único de E1.
+                return 201, {'estacion': 'E1', 'id_lote': 'LOTE-E5', 'id_fruta': 'L1-N001'}
 
             def image_sender(url, lot, fruit, name, data, timeout, camera=None):
                 photos.append((lot, fruit, name, data))
@@ -89,6 +91,25 @@ class E5SenderTests(unittest.TestCase):
             self.assertFalse(result['capture_complete'])
             self.assertEqual(drain(root/'out', 'L1', 'http://localhost:8000',
                                    json_sender=lambda *_: self.fail('Unready was sent')), 0)
+
+    def test_e5_is_reached_directly_even_with_a_system_proxy(self):
+        """Python toma el proxy de Windows incluso para la red local.
+
+        Así fue como el envío al E5 simulado (127.0.0.1) no llegaba: con un
+        proxy configurado, la conexión no salía nunca hacia E5.
+        """
+        from urllib.request import ProxyHandler
+        from src import send_e5
+        with patch.dict('os.environ', {'http_proxy': 'http://127.0.0.1:9',
+                                       'HTTP_PROXY': 'http://127.0.0.1:9'}):
+            activos = [h.proxies for h in send_e5._DIRECT.handlers
+                       if isinstance(h, ProxyHandler) and h.proxies]
+        self.assertEqual(activos, [])
+
+    def test_unreachable_e5_names_the_address(self):
+        from src.send_e5 import E5Unreachable
+        with self.assertRaisesRegex(E5Unreachable, r'no se conecta a 127\.0\.0\.1:1 '):
+            post_json('http://127.0.0.1:1', {}, 2)
 
     def test_rejects_unexpected_e5_identity_and_preserves_pending_message(self):
         with tempfile.TemporaryDirectory() as temporary:
